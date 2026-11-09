@@ -1,0 +1,9 @@
+# Herdr-generated type files (rewritten by the app on every start)
+gpui-kit.d.ts
+herdr.d.ts
+
+# project todo data (local state, never published)
+.herdr/
+
+.DS_Store
+node_modules/
