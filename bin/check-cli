@@ -1,0 +1,52 @@
+#!/bin/bash
+# CLI 自检：在临时项目里跑 init/add/archive/archived/restore 全链路，并断言
+# 两份文件的字段形状（归档字段只出现在 archive.json、恢复后清空、评论等历史保留）。
+# 用法：bin/check-cli [todo 可执行文件路径]
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CLI="${1:-$HERE/todo}"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+
+cd "$TMP"
+"$CLI" init >/dev/null
+"$CLI" add "归档测试 A" --p1 --tag ui >/dev/null
+"$CLI" add "归档测试 B" >/dev/null
+"$CLI" comment '#1' "留一条评论" --by me >/dev/null
+"$CLI" archive '#1' --by me >/dev/null
+
+python3 - "$TMP" <<'PY'
+import json, sys
+root = sys.argv[1]
+todos = json.load(open(f"{root}/.herdr/todos.json"))
+arch = json.load(open(f"{root}/.herdr/archive.json"))
+assert len(todos["todos"]) == 1, "归档后列表应只剩 1 条"
+assert len(arch["todos"]) == 1, "归档文件应有 1 条"
+item = arch["todos"][0]
+assert item["archived_from"] == "todo" and item["archived_by"] == "me" and item["archived_at"], item
+assert item["status"] == "todo" and item["comments"][0]["text"] == "留一条评论", item
+keys = list(item.keys())
+expect = ["id", "title", "note", "status", "priority", "due", "tags", "owner",
+          "created", "updated", "done_at", "sent", "archived_at", "archived_by", "archived_from"]
+assert keys[:len(expect)] == expect, f"归档字段顺序不对：{keys}"
+assert "archived_at" not in todos["todos"][0], "列表文件不应带归档字段"
+print("PASS 归档：字段/顺序/历史正确")
+PY
+
+"$CLI" restore '#1' --by me >/dev/null
+python3 - "$TMP" <<'PY'
+import json, sys
+root = sys.argv[1]
+todos = json.load(open(f"{root}/.herdr/todos.json"))
+arch = json.load(open(f"{root}/.herdr/archive.json"))
+assert len(todos["todos"]) == 2 and not arch["todos"], "恢复后应回到 2 条待办、归档清空"
+item = next(i for i in todos["todos"] if "归档测试 A" == i["title"])
+assert item["status"] == "todo", item
+assert not any(k.startswith("archived_") for k in item), item
+assert item["comments"][0]["text"] == "留一条评论", "评论历史应保留"
+assert item["done_at"] is None and "done_by" not in item, item
+print("PASS 恢复：回到待办、归档标记清空、评论保留")
+PY
+
+echo "check-cli ok"

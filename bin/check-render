@@ -8,7 +8,7 @@ DIR="$(cd "$(dirname "$0")/.." && pwd)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/node_modules/herdr" "$TMP/node_modules/gpui-kit" "$TMP/node_modules/gpui-base"
-cp "$DIR"/{send-dialog.js,send.js,ui.js,store.js} "$TMP"/
+cp "$DIR"/{main.js,send-dialog.js,send.js,ui.js,store.js} "$TMP"/
 echo '{"type":"module"}' > "$TMP/package.json"
 
 cat > "$TMP/node_modules/gpui-kit/index.js" <<'EOF'
@@ -22,7 +22,7 @@ export default N;
 EOF
 cp "$TMP/node_modules/gpui-kit/index.js" "$TMP/node_modules/gpui-base/index.js"
 cat >> "$TMP/node_modules/gpui-base/index.js" <<'EOF'
-const fakeState = () => ({ value: () => "", set_value() {}, on() {}, focus() {}, set_auto_grow() {} });
+const fakeState = () => ({ value: () => "", set_value() {}, on() {}, focus() {}, set_auto_grow() {}, release() {} });
 export const h_flex = N, v_flex = N, Input = N, Textarea = N, Popover = N;
 export const InputState = { new: fakeState }, TextareaState = { new: fakeState };
 EOF
@@ -34,12 +34,16 @@ const N = node();
 export const theme = () => new Proxy({}, { get: () => "#000" });
 export const props = () => globalThis.__PROPS__ ?? {};
 export const pref = () => ""; export const setPref = () => {}; export const setShared = () => {};
-export const closeOverlay = () => {}; export const notify = () => {}; export const nextCommand = () => false;
+export const shared = () => undefined; export const closeOverlay = () => {}; export const notify = () => {};
+export const nextCommand = () => false;
 export const agents = () => []; export const knownAgents = () => []; export const spaces = () => [];
 export const focused = () => null; export const focusedAgent = () => null; export const activeSpace = () => null;
 export const spaceAgents = () => []; export const home = () => "/tmp"; export const settings = () => ({});
+export const panes = () => []; export const watchFolder = async () => new Promise(() => {});
+export const readTextFile = async () => null; export const writeTextFile = async () => null;
+export const exec = async () => ({ code: 0, stdout: "" });
 export const hc = () => {}; export const run = () => {}; export const openOverlay = () => {};
-export const layout = N, panes = N, appHome = () => "/tmp";
+export const layout = N; export const appHome = () => "/tmp";
 export default N;
 EOF
 cat > "$TMP/probe.mjs" <<'EOF'
@@ -76,4 +80,52 @@ try {
   process.exitCode = 1;
 }
 EOF
-cd "$TMP" && node probe.mjs
+cat > "$TMP/probe-pane.mjs" <<'EOF'
+// Renders the pane in both views: the archive view (`herdr-app check` never
+// switches the filter) and the normal list with a selection, plus the expanded
+// archive card. Catches missing identifiers in code paths only the archive uses.
+globalThis.__PROPS__ = {};
+const cx = {
+  spawn: async (fn) => { await fn(cx); },
+  timer: { after: (_ms, fn) => fn(), every: () => ({ cancel() {} }) },
+  focus_handle: () => ({}), notify: () => {}, write_to_clipboard: () => {}, stop_propagation: () => {},
+};
+const { default: Todos } = await import("./main.js");
+const { parseDoc } = await import("./store.js");
+const now = new Date().toISOString();
+const todosDoc = { schema: 1, project: "probe", updated: now, todos: [
+  { id: "t1", title: "未归档条目", note: "", status: "todo", priority: "p1", due: "2026-11-10",
+    tags: ["ui"], owner: null, created: now, updated: now, done_at: null, sent: [], created_by: "me" },
+]};
+const archiveDoc = { schema: 1, project: "probe", updated: now, todos: [
+  { id: "a1", title: "已归档条目", note: "归档备注", status: "done", priority: "p2", due: null,
+    tags: ["api"], owner: null, created: now, updated: now, done_at: now, sent: [],
+    created_by: "me", done_by: "me", archived_at: now, archived_by: "me", archived_from: "done" },
+]};
+try {
+  const view = new Todos();
+  view.init({}, cx);
+  const todosText = JSON.stringify(todosDoc), archText = JSON.stringify(archiveDoc);
+  view.root = "/tmp/probe";
+  view.raw = todosText; view.doc = parseDoc(todosText);
+  view.archiveRaw = archText; view.archiveDoc = parseDoc(archText);
+  view.archiveLoaded = true;
+  view.watched = "/tmp/probe";
+  view.context = JSON.stringify({ on: null });
+  view.filterState = { ...view.filterState, status: "archived" };
+  view.render(cx);
+  view.open("a1", cx); view.render(cx);
+  view.selected.add("a1"); view.render(cx);
+  view.filterState = { ...view.filterState, status: "all" };
+  view.selected.clear(); view.selected.add("t1"); view.render(cx);
+  view.open("t1", cx); view.render(cx);
+  console.log("PASS 归档视图 / 展开详情 / 多选条渲染通过");
+} catch (error) {
+  console.log("FAIL", error.message);
+  console.log((error.stack || "").split("\n").slice(1, 5).join("\n"));
+  process.exitCode = 1;
+}
+EOF
+
+cd "$TMP" && node probe.mjs && node probe-pane.mjs
+

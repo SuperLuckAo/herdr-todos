@@ -38,6 +38,8 @@ KEYS = [
     "id", "title", "note", "status", "priority", "due", "tags", "owner",
     "created", "updated", "done_at", "sent",
 ]
+# Archive documents carry the same keys plus the archive stamp (`store.js` agrees).
+ARCHIVE_KEYS = KEYS + ["archived_at", "archived_by", "archived_from"]
 DUE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 IDENTITY_RE = re.compile(r"^(?:me|agent:[a-z0-9_-]{1,32})$")
 RUN_KEYS = ["agent", "address", "session", "model", "provider", "cost", "branch", "commit"]
@@ -45,6 +47,7 @@ COMMENT_LIMIT = 50
 NUMBERED_RE = re.compile(r"^#?(\d+)$")
 SENT_LIMIT = 5
 TODOS_REL = os.path.join(".herdr", "todos.json")
+ARCHIVE_REL = os.path.join(".herdr", "archive.json")
 README_REL = os.path.join(".herdr", "README.md")
 
 
@@ -194,6 +197,10 @@ def canonical(entry, title, status, now):
         "doing_by": identity(entry.get("doing_by")),
         "run": run_info(entry.get("run")),
         "comments": comment_list(entry.get("comments")),
+        # Only archive documents carry these; the list document drops them.
+        "archived_at": entry.get("archived_at") if isinstance(entry.get("archived_at"), str) else None,
+        "archived_by": identity(entry.get("archived_by")),
+        "archived_from": entry.get("archived_from") if entry.get("archived_from") in STATUSES else None,
     }
 
 
@@ -228,9 +235,9 @@ def parse_doc(source):
     return normalize(parsed)
 
 
-def _pick(item):
+def _pick(item, keys=None):
     out = {}
-    for name in KEYS:
+    for name in keys or KEYS:
         out[name] = item.get(name)
     out["note"] = text(out["note"])
     out["tags"] = [tag for tag in out["tags"] if isinstance(tag, str)] if isinstance(out["tags"], list) else []
@@ -238,6 +245,10 @@ def _pick(item):
     out["due"] = out["due"] if valid_due(out["due"]) else None
     out["owner"] = out["owner"] if isinstance(out["owner"], str) else None
     out["done_at"] = out["done_at"] if isinstance(out["done_at"], str) else None
+    if "archived_at" in out:
+        out["archived_at"] = out["archived_at"] if isinstance(out["archived_at"], str) else None
+        out["archived_by"] = identity(out["archived_by"])
+        out["archived_from"] = out["archived_from"] if out["archived_from"] in STATUSES else None
     out["status"] = out["status"] if out["status"] in STATUSES else "todo"
     out["priority"] = out["priority"] if out["priority"] in PRIORITIES else "p2"
     for name in ("id", "title", "created", "updated"):
@@ -260,7 +271,7 @@ def _pick(item):
     return out
 
 
-def serialize(doc):
+def serialize(doc, keys=None):
     """2-space indent, trailing newline, `todos` sorted by id — JS-identical."""
     source = doc if is_object(doc) else {}
     raw = source.get("todos")
@@ -270,9 +281,14 @@ def serialize(doc):
         "schema": 1,
         "project": text(source.get("project")),
         "updated": text(source.get("updated")) or now_iso(),
-        "todos": [_pick(item) for item in todos],
+        "todos": [_pick(item, keys) for item in todos],
     }
     return json.dumps(out, ensure_ascii=False, indent=2) + "\n"
+
+
+def serialize_archive(doc):
+    """The `.herdr/archive.json` layout — same keys as `store.js` serializeArchive."""
+    return serialize(doc, ARCHIVE_KEYS)
 
 
 # --------------------------------------------------------------------------- #
@@ -413,6 +429,12 @@ def require_path(cwd=None):
     return path
 
 
+def archive_path(todo_file):
+    """`.herdr/archive.json` beside the list: archived entries never grow the
+    file the panel reads on every refresh."""
+    return os.path.join(os.path.dirname(todo_file), "archive.json")
+
+
 # --------------------------------------------------------------------------- #
 # identity / run capture
 # --------------------------------------------------------------------------- #
@@ -516,6 +538,26 @@ def locked(path):
             os.close(handle)
 
 
+@contextmanager
+def locked_many(paths):
+    """Locks several files' locks in sorted order, so two writers cannot deadlock."""
+    handles = []
+    try:
+        for path in sorted(set(paths)):
+            directory = os.path.dirname(path) or "."
+            os.makedirs(directory, exist_ok=True)
+            handle = os.open(path + ".lock", os.O_RDWR | os.O_CREAT, 0o644)
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            handles.append(handle)
+        yield
+    finally:
+        for handle in reversed(handles):
+            try:
+                fcntl.flock(handle, fcntl.LOCK_UN)
+            finally:
+                os.close(handle)
+
+
 def read_doc(path):
     """Returns (text, doc). Raises TodoError on missing / unreadable file."""
     if not os.path.isfile(path):
@@ -531,9 +573,9 @@ def read_doc(path):
     return source, parse_doc(source)
 
 
-def write_doc(path, doc):
+def write_doc(path, doc, keys=None):
     """Validate then atomically replace; never leaves a partial file behind."""
-    payload = serialize(doc)
+    payload = serialize(doc, keys)
     try:
         json.loads(payload)
     except json.JSONDecodeError as error:  # defensive: must never happen
@@ -587,6 +629,9 @@ def item_json(item, ref=None):
     out = {key: item.get(key) for key in KEYS}
     for key in ("created_by", "done_by", "doing_by", "run", "comments"):
         out[key] = item.get(key)
+    for key in ("archived_at", "archived_by", "archived_from"):
+        if item.get(key) is not None:
+            out[key] = item[key]
     if ref is not None:
         out["ref"] = ref
     return out
@@ -613,6 +658,10 @@ def describe(item, ref):
     branch, commit = text(run.get("branch")), text(run.get("commit"))
     if branch or commit:
         tail.append(f"{branch}@{commit}" if branch and commit else (branch or commit))
+    archived = text(item.get("archived_at"))
+    if archived:
+        who = identity_short(item.get("archived_by"))
+        tail.append("已归档 " + archived[:16].replace("T", " ") + (f" · {who}" if who else ""))
     line = "".join(bits)
     if tail:
         line += "  " + " · ".join(tail)
@@ -650,11 +699,13 @@ def parse_due_arg(value):
 
 README_TEMPLATE = """# .herdr/ — 项目待办
 
-单一真相是 `todos.json`（schema v1）。**不要**在仓库里再建一份 md 副本。
+单一真相是 `todos.json`（schema v1），归档在旁边的 `archive.json`。**不要**在仓库里再建一份 md 副本。
 
 ## 项目待办
 - 待办在 `.herdr/todos.json`（单一真相，勿新建 md 副本）。
+- 归档在 `.herdr/archive.json`：不在列表读取路径上，只在「已归档」里看；归档项只读，可恢复为待办。
 - 读：`todo list --json`；改状态：`todo start|done|block <序号|id>`；新增：`todo add "..."`。
+- 归档 / 恢复：`todo archive <序号|id>...` / `todo restore <序号|id>...` / `todo archived`。
 - 没有该文件时执行 `todo init`；手改 JSON 时只改 `todos[]` 里自己的条目。
 - 状态只有 todo/doing/blocked/done；`due` 是 `YYYY-MM-DD` 或省略。
 - 完成后必须把对应条目 `status` 改为 done，并更新该条的 `updated`。
@@ -685,6 +736,9 @@ README_TEMPLATE = """# .herdr/ — 项目待办
 | `doing_by` | `me` \| `agent:<名字>` \| null | 正在做的人，可选；`todo start` 自动写；离开 doing（含 done）时清空。 |
 | `run` | `{agent,address,session,model,provider,cost,branch,commit}` \| null | 完成时的运行信息，可选；`todo done` 自动采集，勿手填。 |
 | `comments` | `{at,by,text}[]` | 评论，按插入顺序，最多 50 条；`todo comment` 追加。 |
+| `archived_at` | string | **仅归档文档**：归档时刻。 |
+| `archived_by` | `me` \| `agent:<名字>` \| null | **仅归档文档**：归档人。 |
+| `archived_from` | string | **仅归档文档**：归档前的状态，仅供展示；恢复一律回 `todo`。 |
 
 ## CLI
 
@@ -696,13 +750,18 @@ todo start|done|block|todo <序号|id> [...]
 todo done <序号|id>... [--no-run] [--address/--session/--model/--provider/--cost/--branch/--commit]
 todo comment <序号|id> "文本" [--by me|agent:x]
 todo rm <序号|id>...
+todo archive <序号|id>...                    # 归档：移到 .herdr/archive.json
+todo restore <序号|id>...                    # 恢复为 todo
+todo archived [--json]                       # 列出已归档（新归档在前）
+todo agents [--write]                        # 打印 / 追加协议片段到项目 AGENTS.md
 todo due <序号|id> <YYYY-MM-DD|none>
 todo note <序号|id> "文本"
 todo comment <序号|id> "文本" [--by me|agent:x]
 todo send <序号|id>... [--to <agent>]
 ```
 
-并发：写前对 `todos.json.lock` 加 `flock` 独占锁，读-改-写 + 同目录临时文件 `os.replace`；
+并发：写前对目标文件的 `.lock` 加 `flock` 独占锁（归档/恢复同时锁两个文件，按路径排序防死锁），
+读-改-写 + 同目录临时文件 `os.replace`；归档先写 `archive.json` 再写 `todos.json`。
 JSON 不可解析或 `schema != 1` 时退出码 2 且绝不写盘。
 """
 
@@ -724,6 +783,43 @@ def write_gitignore(todo_file, sync):
     except OSError as error:
         print(f"提示：.gitignore 写入失败（{error}）", file=sys.stderr)
         return None
+
+
+def protocol_snippet():
+    """The `## 项目待办` block of README_TEMPLATE: what a project's AGENTS.md gets."""
+    at = README_TEMPLATE.find("## 项目待办")
+    end = README_TEMPLATE.find("## 字段（schema v1）")
+    return README_TEMPLATE[at:end].rstrip() + "\n" if at >= 0 and end > at else ""
+
+
+def cmd_agents(args):
+    snippet = protocol_snippet()
+    if not snippet:
+        raise TodoError("协议片段缺失（README 模板里找不到「## 项目待办」）", 2)
+    if not args.write:
+        sys.stdout.write(snippet)
+        return 0
+    path = find_todo_path(os.getcwd(), include_missing=True)
+    root = os.path.dirname(os.path.dirname(path))
+    target = os.path.join(root, "AGENTS.md")
+    existing = ""
+    if os.path.isfile(target):
+        try:
+            with open(target, "r", encoding="utf-8") as stream:
+                existing = stream.read()
+        except OSError as error:
+            raise TodoError(f"读取失败：{error}", 2)
+    if "## 项目待办" in existing:
+        print(f"{target} 已有「## 项目待办」段，未改动")
+        return 0
+    body = (existing.rstrip() + "\n\n" if existing.strip() else "") + snippet
+    try:
+        with open(target, "w", encoding="utf-8") as stream:
+            stream.write(body)
+    except OSError as error:
+        raise TodoError(f"写入失败：{error}", 2)
+    print(f"已追加协议片段：{target}")
+    return 0
 
 
 def cmd_init(args):
@@ -970,6 +1066,127 @@ def cmd_comment(args):
     return 0
 
 
+def move_items(todo_file, ids, direction, by):
+    """Moves entries between `todos.json` and `archive.json`.
+
+    The archive is written first, so a crash leaves a copy, never a lost entry;
+    both locks are held in path order (no deadlock). Returns `[(ref, item)]`.
+    """
+    arch_file = archive_path(todo_file)
+    stamp = now_iso()
+    wanted = {item_id for item_id in ids if item_id}
+    with locked_many([todo_file, arch_file]):
+        _list_source, list_doc = read_doc(todo_file)
+        if os.path.isfile(arch_file):
+            _arch_source, arch_doc = read_doc(arch_file)
+        else:
+            arch_doc = {"schema": 1, "project": text(list_doc.get("project")), "updated": stamp, "todos": []}
+        if direction == "archive":
+            refs = numbered_refs(list_doc["todos"])
+            moved = [(refs.get(item.get("id"), "#?"), item)
+                     for item in list_doc["todos"] if item.get("id") in wanted]
+            if not moved:
+                raise TodoError("没有可归档的条目", 1)
+            present = {item.get("id") for item in arch_doc["todos"]}
+            for _ref, item in moved:
+                if item.get("id") in present:
+                    continue
+                copy = canonical(item, text(item.get("title")), item.get("status"), stamp)
+                copy["updated"] = stamp
+                copy["archived_at"] = stamp
+                copy["archived_by"] = by
+                copy["archived_from"] = item.get("status")
+                arch_doc["todos"].append(copy)
+            list_doc["todos"] = [item for item in list_doc["todos"] if item.get("id") not in wanted]
+        else:
+            refs = numbered_refs(arch_doc["todos"])
+            moved = [(refs.get(item.get("id"), "#?"), item)
+                     for item in arch_doc["todos"] if item.get("id") in wanted]
+            if not moved:
+                raise TodoError("归档里没有这些条目", 1)
+            present = {item.get("id") for item in list_doc["todos"]}
+            for _ref, item in moved:
+                if item.get("id") in present:
+                    continue
+                copy = canonical(item, text(item.get("title")), "todo", stamp)
+                copy["updated"] = stamp
+                copy["done_at"] = None
+                copy["done_by"] = None
+                copy["doing_by"] = None
+                copy["archived_at"] = None
+                copy["archived_by"] = None
+                copy["archived_from"] = None
+                list_doc["todos"].append(copy)
+            arch_doc["todos"] = [item for item in arch_doc["todos"] if item.get("id") not in wanted]
+        arch_doc["updated"] = stamp
+        list_doc["updated"] = stamp
+        write_doc(arch_file, arch_doc, ARCHIVE_KEYS)
+        write_doc(todo_file, list_doc)
+    return moved
+
+
+def cmd_archive(args):
+    path = require_path()
+    _source, doc = read_doc(path)
+    resolved = resolve_many(doc["todos"], args.refs)
+    ids = [item.get("id") for _ref, item in resolved]
+    touched = move_items(path, ids, "archive", whoami(getattr(args, "by", None)))
+    if args.json:
+        emit_json({"ok": True, "path": archive_path(path),
+                   "items": [item_json(item, ref) for ref, item in touched]})
+    else:
+        for ref, item in touched:
+            print(f"已归档 {ref}  {item.get('title')}")
+    return 0
+
+
+def cmd_restore(args):
+    path = require_path()
+    arch = archive_path(path)
+    if not os.path.isfile(arch):
+        raise TodoError("还没有归档文件（.herdr/archive.json）", 1)
+    _source, doc = read_doc(arch)
+    resolved = resolve_many(doc["todos"], args.refs)
+    ids = [item.get("id") for _ref, item in resolved]
+    touched = move_items(path, ids, "restore", whoami(getattr(args, "by", None)))
+    if args.json:
+        emit_json({"ok": True, "path": path,
+                   "items": [item_json(item, ref) for ref, item in touched]})
+    else:
+        for ref, item in touched:
+            print(f"已恢复 {ref}  {item.get('title')}  → todo")
+    return 0
+
+
+def cmd_archived(args):
+    path = require_path()
+    arch = archive_path(path)
+    if os.path.isfile(arch):
+        _source, doc = read_doc(arch)
+        refs = numbered_refs(doc["todos"])
+        items = sorted((item for item in doc["todos"] if is_object(item)),
+                      key=lambda item: text(item.get("archived_at")), reverse=True)
+    else:
+        doc, refs, items = {"project": "", "updated": "", "todos": []}, {}, []
+    rows = [(refs.get(item.get("id"), "#?"), item) for item in items]
+    if args.json:
+        emit_json({
+            "schema": 1,
+            "project": text(doc.get("project")),
+            "updated": text(doc.get("updated")),
+            "todos": [item_json(item, ref) for ref, item in rows],
+        })
+        return 0
+    print(f"项目 {text(doc.get('project')) or '(未命名)'} · 已归档 {len(rows)} 条" + (
+        f" · 更新 {text(doc.get('updated'))}" if text(doc.get("updated")) else ""))
+    if not rows:
+        print("（还没有归档的待办）")
+        return 0
+    for ref, item in rows:
+        print(describe(item, ref))
+    return 0
+
+
 def build_message(doc, rows):
     lines = [f"项目 {doc['project'] or '(未命名)'} 的待办，请逐条处理或先给方案："]
     for ref, item in rows:
@@ -1117,6 +1334,26 @@ def build_parser():
     send.add_argument("refs", nargs="+", metavar="序号|id")
     send.add_argument("--to", metavar="AGENT", help="交给 hc send <agent> <text>")
     send.set_defaults(func=cmd_send)
+
+    archive = sub.add_parser("archive", help="归档（移到 .herdr/archive.json，从列表移出）")
+    archive.add_argument("refs", nargs="+", metavar="序号|id")
+    add_by_flag(archive)
+    add_json_flag(archive)
+    archive.set_defaults(func=cmd_archive)
+
+    restore = sub.add_parser("restore", help="把已归档条目恢复为待办")
+    restore.add_argument("refs", nargs="+", metavar="序号|id")
+    add_by_flag(restore)
+    add_json_flag(restore)
+    restore.set_defaults(func=cmd_restore)
+
+    archived = sub.add_parser("archived", help="列出已归档条目（新归档在前）")
+    add_json_flag(archived)
+    archived.set_defaults(func=cmd_archived)
+
+    agents = sub.add_parser("agents", help="打印协议片段，--write 追加到项目 AGENTS.md")
+    agents.add_argument("--write", action="store_true", help="追加到项目根 AGENTS.md（已有该段则不改）")
+    agents.set_defaults(func=cmd_agents)
 
     return parser
 

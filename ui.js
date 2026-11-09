@@ -9,13 +9,13 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, Textarea } from "gpui-base";
 
-const LABEL = { todo: "待办", doing: "进行中", blocked: "阻塞", done: "完成" };
+const LABEL = { todo: "待办", doing: "进行中", blocked: "阻塞", done: "完成", archived: "已归档" };
 // Every mark is an official Lucide outline (ISC, https://lucide.dev) copied into
 // `icons/` as a 24×24 `currentColor` stroke; no font glyphs are used as icons.
 const ICON = (name) => svg(`mods/todos/icons/${name}.svg`);
 const PRIORITY_CHOICES = ["p0", "p1", "p2", "p3"];
 // Filter menus: `[value, label]`, `all` first everywhere.
-const STATUS_OPTIONS = [["all", "全部"], ["todo", "待办"], ["doing", "进行中"], ["blocked", "阻塞"], ["done", "完成"]];
+const STATUS_OPTIONS = [["all", "全部"], ["todo", "待办"], ["doing", "进行中"], ["blocked", "阻塞"], ["done", "完成"], ["archived", "已归档"]];
 const PRIORITY_OPTIONS = [["all", "全部"], ["p0", "P0"], ["p1", "P1"], ["p2", "P2"], ["p3", "P3"]];
 const DUE_OPTIONS = [["all", "全部"], ["today", "今天"], ["overdue", "逾期"], ["week", "本周"], ["none", "无截止"]];
 const FILTER_TITLE = { status: "状态", priority: "优先级", due: "截止", tag: "标签" };
@@ -34,7 +34,8 @@ const statusTone = (status, t) =>
   status === "done" ? t.done || t.muted
     : status === "doing" ? accent(t)
       : status === "blocked" ? t.blocked || danger(t)
-        : t.muted;
+        : status === "archived" ? t.dim
+          : t.muted;
 export const priorityTone = (priority, t) =>
   priority === "p0" ? danger(t) : priority === "p1" ? accent(t) : priority === "p2" ? t.muted : t.dim;
 const dueLabel = (due, state) =>
@@ -279,9 +280,11 @@ export function toolbar(view, t, cx) {
       .child(inputFrame(view.search, t, { focused: view.isFocused("search"), h: 32, size: 12 })))
     .child(h_flex().flex_none().h(28).gap(6).items_center().overflow_hidden()
       .child(menu("status", STATUS_OPTIONS))
-      .child(menu("priority", PRIORITY_OPTIONS))
-      .child(menu("due", DUE_OPTIONS))
-      .child(menu("tag", []))
+      // 已归档 is a view over another file: the list filters would not apply to it.
+      .when(view.isArchiveView(), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim)
+        .child("只读 · 选一条后恢复为待办")))
+      .when(!view.isArchiveView(), (el) => el.child(menu("priority", PRIORITY_OPTIONS))
+        .child(menu("due", DUE_OPTIONS)).child(menu("tag", [])))
       .child(div().flex_1()));
 }
 
@@ -442,6 +445,19 @@ function errorBar(view, t) {
 
 export function body(view, t, cx) {
   if (view.error) return errorBar(view, t);
+  if (view.isArchiveView()) {
+    // The archive is a second file: say so instead of pretending the list is
+    // empty while it is unread or unreadable.
+    if (view.archiveError) {
+      return v_flex().id("todos-archive-error").flex_1().min_h(0).px(SIDE).py(12).gap(6)
+        .child(div().text_size(13).font_medium().text_color(danger(t)).child("归档文件无法解析，已归档视图只读"))
+        .child(div().min_w_0().text_size(11).text_color(t.muted).child(view.archiveError));
+    }
+    if (!view.archiveLoaded) {
+      return v_flex().flex_1().items_center().justify_center()
+        .child(div().text_size(12).text_color(t.muted).child("正在读取归档…"));
+    }
+  }
   if (view.raw === null) {
     if (!view.root) return v_flex().flex_1().items_center().justify_center()
       .child(div().text_size(12).text_color(t.muted).child("正在定位项目…"));
@@ -560,10 +576,13 @@ function statusMark(item, t, view) {
   const status = item.status;
   const name = status === "done" ? "done" : status === "blocked" ? "blocked" : status === "doing" ? "doing" : "";
   const tone = statusTone(status, t);
-  return div().id(`todo-status-${item.id}`).flex_none().w(14).h(16).flex().items_center().justify_center()
-    .text_color(tone).cursor_pointer()
-    .on_click((_event, ecx) => { ecx.stop_propagation(); view.cycle(item.id, ecx); })
+  const mark = div().id(`todo-status-${item.id}`).flex_none().w(14).h(16).flex().items_center().justify_center()
+    .text_color(tone)
     .child(name ? ICON(name).size(13) : div().flex_none().w(10).h(10).rounded(5).border_1().border_color(tone));
+  // Archived entries are read-only: the circle is a marker there, not a control.
+  if (view.isArchiveView()) return mark;
+  return mark.cursor_pointer()
+    .on_click((_event, ecx) => { ecx.stop_propagation(); view.cycle(item.id, ecx); });
 }
 
 /**
@@ -593,6 +612,8 @@ function row(view, entry, t, cx) {
   const statusBadges = h_flex().id(`todo-badges-${item.id}`).flex_none().h(16).gap(4).items_center()
     .when(Boolean(view.pending[item.id]), (el) => el.child(badge(`todo-pending-${item.id}`,
       { label: "待确认", tone: accent(t), background: t.selected })))
+    .when(Boolean(item.archived_at), (el) => el.child(badge(`todo-archived-${item.id}`,
+      { label: `归档 ${absoluteTime(item.archived_at).slice(5)}`, tone: t.dim, background: t.hover })))
     .when(blocked, (el) => el.child(blockedPill(`todo-blocked-pill-${item.id}`, t)))
     .when(Boolean(finisher), (el) => el.child(finisher));
   // [priority][due][tags …][spacer-or-tags][badges]: the tags are the flexible
@@ -643,13 +664,19 @@ function row(view, entry, t, cx) {
     // Status badges sit directly in the row flex, so `items_center` puts them on
     // the card's centre line — the same axis as the checkbox and the pencil slot.
     .child(statusBadges)
-    // The pencil slot is always there, so the title never jumps between rows.
-    .child(editable
-      ? div().id(`todo-edit-${item.id}`).flex_none().w(16).h(16).flex().items_center().justify_center()
-        .text_color(editing ? accent(t) : t.dim).cursor_pointer().hover((s) => s.text_color(accent(t)))
-        .on_click((_event, cx) => { cx.stop_propagation(); view.beginEdit(item.id, cx); })
-        .child(ICON("edit").size(13))
-      : div().flex_none().w(16).h(16));
+    // The action slot is always there, so the title never jumps between rows.
+    // In the archive view it is the one action the view allows: 恢复.
+    .child(view.isArchiveView()
+      ? div().id(`todo-restore-${item.id}`).flex_none().h(20).px(6).flex().items_center().justify_center()
+        .rounded(5).text_size(11).text_color(accent(t)).cursor_pointer().hover((s) => s.bg(t.hover))
+        .on_click((_event, cx) => { cx.stop_propagation(); view.restoreOne(item.id, cx); })
+        .child("恢复")
+      : editable
+        ? div().id(`todo-edit-${item.id}`).flex_none().w(16).h(16).flex().items_center().justify_center()
+          .text_color(editing ? accent(t) : t.dim).cursor_pointer().hover((s) => s.text_color(accent(t)))
+          .on_click((_event, cx) => { cx.stop_propagation(); view.beginEdit(item.id, cx); })
+          .child(ICON("edit").size(13))
+        : div().flex_none().w(16).h(16));
 }
 
 /** The expanded row: edit panel for an editable todo, plain text for everyone else. */
@@ -743,7 +770,17 @@ function readOnlyPanel(view, item, edit, t, cx) {
     .when(Boolean(identity), (el) => el.child(identity))
     .when(Boolean(note), (el) => el.child(div().min_w_0().text_size(12).text_color(t.muted).child(note)))
     .when(Boolean(runBlock(view, item, t, cx)), (el) => el.child(runBlock(view, item, t, cx)))
-    .child(commentsBlock(view, item, edit, t, cx));
+    // Archived entries are read-only: comments stay readable, but nothing can be added.
+    .child(commentsBlock(view, item, edit, t, cx, !item.archived_at))
+    // 归档 is not 删除: the stamp stays on the entry and 恢复 undoes it.
+    .child(h_flex().flex_none().gap(8).items_center().pt(2)
+      .when(Boolean(item.archived_at), (el) => el.child(div().flex_1().min_w_0().text_size(11).text_color(t.dim)
+        .child(`已归档 ${absoluteTime(item.archived_at)}${shortWho(item.archived_by) ? ` · ${shortWho(item.archived_by)}` : ""}（只读）`)))
+      .when(!item.archived_at, (el) => el.child(div().flex_1()))
+      .when(Boolean(item.archived_at), (el) => el.child(button(`todo-restore-item-${item.id}`, "恢复为待办", t,
+        (_event, cx) => view.restoreOne(item.id, cx), { primary: true, h: 28, px: 12, size: 11 })))
+      .when(!item.archived_at, (el) => el.child(button(`todo-archive-item-${item.id}`, "归档", t,
+        (_event, cx) => view.archiveOne(item.id, cx), { h: 28, px: 12, size: 11 }))));
 }
 
 /** Read-only run facts: one 11px line per non-empty value, click to copy. */
@@ -779,7 +816,7 @@ function runBlock(view, item, t, cx) {
 }
 
 /** Comments (newest first) plus the always-available 32px input. */
-function commentsBlock(view, item, edit, t, cx) {
+function commentsBlock(view, item, edit, t, cx, allowComment = true) {
   const comments = Array.isArray(item.comments) ? item.comments : [];
   const rows = [];
   if (comments.length) {
@@ -793,11 +830,13 @@ function commentsBlock(view, item, edit, t, cx) {
         .child(div().min_w_0().text_size(13).text_color(t.foreground).child(String(comment.text || ""))));
     }
   }
-  rows.push(h_flex().flex_none().gap(6).items_center()
-    .child(div().flex_1().min_w_0()
-      .child(inputFrame(edit.comment, t, { focused: view.isFocused(`edit.${item.id}.comment`), h: 32, size: 12 })))
-    .child(button(`todo-comment-send-${item.id}`, "发送", t, (_event, cx) => view.addComment(item.id, cx),
-      { primary: true, h: 28, px: 12, size: 12 })));
+  if (allowComment) {
+    rows.push(h_flex().flex_none().gap(6).items_center()
+      .child(div().flex_1().min_w_0()
+        .child(inputFrame(edit.comment, t, { focused: view.isFocused(`edit.${item.id}.comment`), h: 32, size: 12 })))
+      .child(button(`todo-comment-send-${item.id}`, "发送", t, (_event, cx) => view.addComment(item.id, cx),
+        { primary: true, h: 28, px: 12, size: 12 })));
+  }
   return v_flex().id(`todo-comments-${item.id}`).flex_none().gap(6).pt(2)
     .child(div().flex_none().text_size(10).text_color(t.dim)
       .child(comments.length ? `评论 ${comments.length}` : "评论"))
@@ -823,7 +862,7 @@ function list(view, t, cx) {
   // No per-group empty hint: an empty 已完成 group keeps its header and stays quiet.
   if (!shown && !rows.length) {
     rows.push(div().px(12).py(16).text_size(12).text_color(t.muted)
-      .child(view.query.trim() ? "没有匹配的待办" : "过滤后没有待办"));
+      .child(view.isArchiveView() ? "还没有归档的待办" : view.query.trim() ? "没有匹配的待办" : "过滤后没有待办"));
   }
   return v_flex().id("todos-list").flex_1().min_h(0).overflow_y_scroll().px(SIDE - 4).pt(2).pb(8).gap(6)
     .children(rows);
@@ -854,15 +893,20 @@ export function selectionBar(view, t, cx) {
         .text_size(11).text_color(t.muted).cursor_pointer().hover((s) => s.text_color(t.foreground))
         .on_click((_event, cx) => view.clearSelection(cx)).child("清除选择")))
     .child(h_flex().flex_none().gap(8).items_center()
-      .child(button("todos-send", "发送给 Agent", t, (_event, cx) => view.openSend(cx), { primary: true, h: 32, px: 14, size: 12 }))
+      // 已归档 is read-only: the only action there is 恢复.
+      .when(view.isArchiveView(), (el) => el.child(button("todos-bulk-restore", "恢复为待办", t,
+        (_event, cx) => view.restoreSelected(cx), { primary: true, h: 32, px: 14, size: 12 })))
+      .when(!view.isArchiveView(), (el) => el.child(button("todos-send", "发送给 Agent", t, (_event, cx) => view.openSend(cx), { primary: true, h: 32, px: 14, size: 12 })))
       .child(div().flex_1())
       // Any picked done item can go back to doing; unfinished ones can be finished.
-      .when(view.selectedHas("done"), (el) => el.child(button("todos-bulk-reopen", "重新打开", t,
+      .when(!view.isArchiveView() && view.selectedHas("done"), (el) => el.child(button("todos-bulk-reopen", "重新打开", t,
         (_event, cx) => view.reopenSelected(cx), { h: 32, px: 12, size: 12 })))
-      .when(!view.selectedHas("done") && view.canBulk("doing"), (el) => el.child(button("todos-bulk-doing", "进行中", t,
+      .when(!view.isArchiveView() && !view.selectedHas("done") && view.canBulk("doing"), (el) => el.child(button("todos-bulk-doing", "进行中", t,
         (_event, cx) => view.bulk("doing", cx), { h: 32, px: 12, size: 12 })))
-      .when(view.selectedItems().some((item) => item.status !== "done"), (el) => el.child(button("todos-bulk-done", "置为完成", t,
+      .when(!view.isArchiveView() && view.selectedItems().some((item) => item.status !== "done"), (el) => el.child(button("todos-bulk-done", "置为完成", t,
         (_event, cx) => view.bulk("done", cx), { h: 32, px: 12, size: 12 })))
-      .child(button("todos-bulk-delete", confirming ? "确认删除" : "删除", t,
-        (_event, cx) => (confirming ? view.bulkRemove(cx) : view.askDeleteSelected(cx)), { danger: true, h: 32, px: 12, size: 12 })));
+      .when(!view.isArchiveView(), (el) => el.child(button("todos-bulk-archive", "归档", t,
+        (_event, cx) => view.archiveSelected(cx), { h: 32, px: 12, size: 12 })))
+      .when(!view.isArchiveView(), (el) => el.child(button("todos-bulk-delete", confirming ? "确认删除" : "删除", t,
+        (_event, cx) => (confirming ? view.bulkRemove(cx) : view.askDeleteSelected(cx)), { danger: true, h: 32, px: 12, size: 12 }))));
 }

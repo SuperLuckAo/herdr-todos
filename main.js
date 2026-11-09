@@ -5,7 +5,7 @@
 import { View } from "gpui-kit";
 import { v_flex, InputState, TextareaState } from "gpui-base";
 import { readTextFile, writeTextFile, watchFolder, theme, run, appHome, agents, props, shared, openOverlay } from "herdr";
-import { location, resolveRoot, todoPath, gitignorePath, GITIGNORE_OFF, GITIGNORE_ON, parseDoc, serialize, EMPTY, newId, today, groupAndSort, groupKey, isBlocked, dueState, numbered } from "./store.js";
+import { location, resolveRoot, todoPath, archivePath, gitignorePath, GITIGNORE_OFF, GITIGNORE_ON, parseDoc, serialize, serializeArchive, archivedCopy, restoredCopy, EMPTY, newId, today, groupAndSort, groupKey, isBlocked, dueState, numbered } from "./store.js";
 import { pref, setPref } from "./send.js";
 import { SendDialog } from "./send-dialog.js";
 import * as ui from "./ui.js";
@@ -79,6 +79,13 @@ export default class Todos extends View {
     this.loading = false;
     this.busy = false;
     this.syncGit = false;
+    // Archived todos live in `.herdr/archive.json`: read only while the 已归档
+    // view is open, so the list's hot path stays one small file.
+    this.archiveRaw = null;
+    this.archiveDoc = null;
+    this.archiveError = null;
+    this.archiveLoaded = false;
+    this.archiveLoading = false;
 
     // What the person is doing with it. Kept across reloads on purpose.
     // Filters (structure) and search (text) are separate things.
@@ -185,6 +192,11 @@ export default class Todos extends View {
       this.panel = null;
       this.conflict = null;
       this.notice = null;
+      this.archiveRaw = null;
+      this.archiveDoc = null;
+      this.archiveError = null;
+      this.archiveLoaded = false;
+      this.archiveLoading = false;
     }
     if (!cwd || this.loading) return;
     // A write is in flight: its CAS already re-reads the truth, so let it finish.
@@ -223,6 +235,7 @@ export default class Todos extends View {
         if (this.pruneConfirmed(present)) setPref("confirmed", this.confirmed);
         if (this.expanded && !present.has(this.expanded)) this.closeDetail();
         this.watch(root, cx);
+        if (this.isArchiveView()) this.ensureArchive(cx, true);
         if (!quiet || changed) cx.notify();
       } catch (error) {
         if (key() === context) {
@@ -383,7 +396,9 @@ export default class Todos extends View {
   }
 
   find(id) {
-    return this.doc ? this.doc.todos.find((item) => item.id === id) || null : null;
+    const item = this.doc ? this.doc.todos.find((entry) => entry.id === id) || null : null;
+    if (item) return item;
+    return this.archiveDoc ? this.archiveDoc.todos.find((entry) => entry.id === id) || null : null;
   }
 
   dueStateOf(item) {
@@ -395,9 +410,10 @@ export default class Todos extends View {
     return isBlocked(item);
   }
 
-  /** Any unfinished item (todo / doing / blocked, overdue included) may be edited; done is read-only. */
+  /** Any unfinished item (todo / doing / blocked, overdue included) may be edited; done and archived are read-only. */
   canEdit(item) {
-    return Boolean(item) && (item.status === "todo" || item.status === "blocked");
+    if (!item || typeof item.archived_at === "string") return false;
+    return item.status === "todo" || item.status === "blocked";
   }
 
   today() {
@@ -442,6 +458,8 @@ export default class Todos extends View {
 
   matchesFilters(item) {
     const state = this.filterState;
+    // 已归档 is a view, not a filter: the archive file holds nothing else.
+    if (this.isArchiveView()) return true;
     if (state.status !== "all") {
       // 待办 is the group (blocked items live there); 阻塞 is the derived marker.
       if (state.status === "todo") { if (groupKey(item) !== "todo") return false; }
@@ -463,6 +481,7 @@ export default class Todos extends View {
 
   // How many items the filters (not the search box) are hiding.
   hiddenByFilters() {
+    if (this.isArchiveView()) return 0;
     const todos = this.doc ? this.doc.todos : [];
     return todos.filter((item) => !this.matchesFilters(item)).length;
   }
@@ -478,6 +497,14 @@ export default class Todos extends View {
   }
 
   setFilterField(name, value, cx) {
+    if (name === "status" && value !== this.filterState.status) {
+      // The two documents do not share ids: the pick and the open card must go.
+      this.selected.clear();
+      this.editing = null;
+      this.closeDetail();
+      this.expanded = null;
+      if (value === "archived") this.ensureArchive(cx);
+    }
     this.filterState = { ...this.filterState, [name]: value };
     if (name === "due") setPref("filter", value);
     this.panel = null;
@@ -491,12 +518,20 @@ export default class Todos extends View {
   }
 
   groups() {
-    const numbers = numbered(this.doc ? this.doc.todos : []);
+    const source = this.sourceItems();
+    const numbers = numbered(source);
     const query = this.query.trim().toLowerCase();
-    const visible = (this.doc ? this.doc.todos : []).filter((item) => {
+    const visible = source.filter((item) => {
       if (query && !`${item.title} ${item.note || ""}`.toLowerCase().includes(query)) return false;
-      return this.matchesFilters(item);
+      return this.isArchiveView() ? true : this.matchesFilters(item);
     });
+    if (this.isArchiveView()) {
+      // One read-only bucket, newest archive first: history is read by time, not
+      // by status (the status of an archived item is only a fact).
+      const items = [...visible].sort((a, b) => String(b.archived_at || "").localeCompare(String(a.archived_at || "")));
+      if (!items.length) return [];
+      return [{ status: "archived", items: items.map((item) => ({ item, number: numbers.get(item.id) || 0 })) }];
+    }
     const groups = groupAndSort(visible).map((group) => ({
       status: group.status,
       items: group.items.map((item) => ({ item, number: numbers.get(item.id) || 0 })),
@@ -507,8 +542,9 @@ export default class Todos extends View {
 
   // The selected todos, with their inline numbers.
   picked() {
-    const numbers = numbered(this.doc ? this.doc.todos : []);
-    return (this.doc ? this.doc.todos : [])
+    const source = this.sourceItems();
+    const numbers = numbered(source);
+    return source
       .filter((item) => this.selected.has(item.id))
       .map((item) => ({ item, number: numbers.get(item.id) || 0 }))
       .sort((a, b) => a.number - b.number);
@@ -644,6 +680,7 @@ export default class Todos extends View {
   }
 
   cycle(id, cx) {
+    if (this.isArchiveView()) return;
     const item = this.find(id);
     if (item) this.setStatus(id, NEXT[item.status] || "todo", cx);
   }
@@ -925,11 +962,166 @@ export default class Todos extends View {
     cx.notify();
   }
 
+  // ---- archive ------------------------------------------------------------
+  // Archived todos live in `.herdr/archive.json`, a document with the same
+  // schema: the list stays small, and history is only read when 已归档 is open.
+
+  isArchiveView() {
+    return this.filterState.status === "archived";
+  }
+
+  // The list the panel is showing: the open todos, or the archive view.
+  sourceItems() {
+    if (this.isArchiveView()) return this.archiveDoc ? this.archiveDoc.todos : [];
+    return this.doc ? this.doc.todos : [];
+  }
+
+  archiveItems() {
+    return this.archiveDoc ? this.archiveDoc.todos : [];
+  }
+
+  /** Reads the archive file (once per project, again on a real change). */
+  ensureArchive(cx, force = false) {
+    const root = this.root, on = this.on, context = this.context;
+    if (!root || this.archiveLoading) return;
+    if (this.archiveLoaded && !force) return;
+    this.archiveLoading = true;
+    cx.spawn(async (cx) => {
+      try {
+        const source = await readTextFile(archivePath(root), { on });
+        if (key() !== context) return;
+        this.archiveRaw = source;
+        this.archiveDoc = null;
+        this.archiveError = null;
+        this.archiveLoaded = true;
+        if (source !== null) {
+          try {
+            this.archiveDoc = parseDoc(source);
+          } catch (error) {
+            this.archiveError = messageOf(error);
+          }
+        }
+      } catch (error) {
+        if (key() === context) this.archiveError = messageOf(error);
+      } finally {
+        if (key() === context) {
+          this.archiveLoading = false;
+          cx.notify();
+        }
+      }
+    });
+  }
+
+  archiveSelected(cx) {
+    if (this.isArchiveView()) return;
+    this.moveItems([...this.selected], "archive", cx);
+  }
+
+  restoreSelected(cx) {
+    if (!this.isArchiveView()) return;
+    this.moveItems([...this.selected], "restore", cx);
+  }
+
+  archiveOne(id, cx) {
+    this.moveItems([id], "archive", cx);
+  }
+
+  restoreOne(id, cx) {
+    this.moveItems([id], "restore", cx);
+  }
+
+  /**
+   * 归档 / 恢复: moves entries between the two documents with a compare-and-swap
+   * on each (archive written first, so a crashed move leaves a copy, never a
+   * lost entry), retried on a stale snapshot like every other write.
+   */
+  moveItems(ids, direction, cx) {
+    const wanted = new Set(Array.isArray(ids) ? ids : []);
+    if (!wanted.size) return;
+    const root = this.root, on = this.on, context = this.context;
+    const toArchive = direction === "archive";
+    const refuse = (text) => {
+      this.notice = { text, tone: "danger" };
+      cx.notify();
+    };
+    if (!root || !this.doc || this.error || this.busy) {
+      refuse(this.error ? `无法写入：${this.error}`
+        : this.busy ? "正在写入，请稍后再试"
+          : "清单还没准备好，请稍后再试");
+      return;
+    }
+    const listPath = todoPath(root), archPath = archivePath(root);
+    this.busy = true;
+    cx.spawn(async (cx) => {
+      let failure = null, moved = 0;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        let listSource = null, archSource = null;
+        try {
+          listSource = await readTextFile(listPath, { on });
+          if (listSource === null) throw new Error("待办文件不见了");
+          archSource = await readTextFile(archPath, { on });
+          const listDoc = parseDoc(listSource);
+          const archDoc = archSource === null ? EMPTY(dirName(root)) : parseDoc(archSource);
+          const at = now();
+          moved = 0;
+          if (toArchive) {
+            const keep = [];
+            for (const item of listDoc.todos) {
+              if (!wanted.has(item.id)) { keep.push(item); continue; }
+              if (!archDoc.todos.some((entry) => entry.id === item.id)) archDoc.todos.push(archivedCopy(item, at, "me"));
+              moved += 1;
+            }
+            listDoc.todos = keep;
+          } else {
+            const keep = [];
+            for (const item of archDoc.todos) {
+              if (!wanted.has(item.id)) { keep.push(item); continue; }
+              if (!listDoc.todos.some((entry) => entry.id === item.id)) listDoc.todos.push(restoredCopy(item, at));
+              moved += 1;
+            }
+            archDoc.todos = keep;
+          }
+          if (!moved) { failure = null; break; }
+          archDoc.updated = at;
+          listDoc.updated = at;
+          const archText = serializeArchive(archDoc);
+          await writeTextFile(archPath, archText, archSource);
+          const listText = serialize(listDoc);
+          await writeTextFile(listPath, listText, listSource);
+          if (key() === context) {
+            this.raw = listText;
+            this.doc = listDoc;
+            this.archiveRaw = archText;
+            this.archiveDoc = archDoc;
+            this.archiveLoaded = true;
+            this.archiveError = null;
+            this.conflict = null;
+          }
+          failure = null;
+          break;
+        } catch (error) {
+          failure = messageOf(error);
+          // Unreadable list or archive: retrying cannot help, and writing must not happen.
+          if (listSource === null) break;
+        }
+      }
+      if (key() === context) {
+        this.busy = false;
+        this.selected.clear();
+        if (this.expanded && !this.sourceItems().some((item) => item.id === this.expanded)) this.closeDetail();
+        if (failure) this.notice = { text: `归档写盘失败：${failure}`, tone: "danger" };
+        else if (moved) this.notice = { text: `${toArchive ? "已归档" : "已恢复"} ${moved} 项`, tone: "ok" };
+        cx.notify();
+      }
+    });
+  }
+
   // ---- sending ------------------------------------------------------------
 
   /** Opens the send dialog as an overlay: the pane keeps its scroll, its pick and
    *  its list (no in-pane page swap), and the dialog owns the note and the target. */
   openSend(cx) {
+    if (this.isArchiveView()) return;
     if (!this.selected.size) return;
     const picked = this.picked();
     if (!picked.length) return;
@@ -1351,8 +1543,9 @@ export default class Todos extends View {
       rows.push(ui.body(this, t, cx));
       // Without a file (or with a broken one) creating cannot be saved: the
       // empty / error state already offers the right action.
+      // The archive view is read-only: no new todos, only 恢复.
       // The selection bar owns the bottom edge while something is picked.
-      if (this.doc && !this.selected.size) rows.push(ui.newButton(this, t, cx));
+      if (this.doc && !this.selected.size && !this.isArchiveView()) rows.push(ui.newButton(this, t, cx));
       const selection = ui.selectionBar(this, t, cx);
       if (selection) rows.push(selection);
     }

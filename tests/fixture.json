@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "project": "parity-项目",
+  "updated": "2026-11-09T03:00:00.000Z",
+  "todos": [
+    {
+      "id": "t-aaa001",
+      "title": "  带前后空白的标题  ",
+      "note": "多行\n备注",
+      "status": "doing",
+      "priority": "p1",
+      "due": "2026-11-10",
+      "tags": ["ui", "", 7, "api"],
+      "owner": "pi",
+      "created": "2026-11-01T00:00:00.000Z",
+      "updated": "2026-11-02T00:00:00.000Z",
+      "done_at": null,
+      "sent": [{ "at": "2026-11-01T01:00:00.000Z", "to": "pi", "text": "发出去的一条", "extra": 1 }, "junk"],
+      "created_by": "me",
+      "doing_by": "agent:pi",
+      "run": { "agent": "pi", "commit": "abc1234", "cost": "0.42", "unknown": "丢掉" },
+      "comments": [
+        { "at": "2026-11-02T00:00:00.000Z", "by": "me", "text": "第一条" },
+        { "at": "2026-11-02T01:00:00.000Z", "by": "agent:pi", "text": "   " }
+      ]
+    },
+    {
+      "id": "t-aaa002",
+      "title": "已归档的一条",
+      "note": "",
+      "status": "done",
+      "priority": "p9",
+      "due": "2026-13-40",
+      "tags": [],
+      "owner": null,
+      "created": "2026-10-01T00:00:00.000Z",
+      "updated": "2026-10-02T00:00:00.000Z",
+      "done_at": "2026-10-02T00:00:00.000Z",
+      "sent": [],
+      "created_by": "agent:bogus name",
+      "done_by": "me",
+      "archived_at": "2026-11-01T00:00:00.000Z",
+      "archived_by": "me",
+      "archived_from": "done"
+    },
+    {
+      "id": "t-aaa003",
+      "title": "非法状态整条丢弃",
+      "status": "nope"
+    },
+    {
+      "id": "t-aaa004",
+      "title": "   ",
+      "status": "todo"
+    },
+    {
+      "id": "t-aaa005",
+      "title": "缺字段的条目",
+      "status": "todo"
+    }
+  ]
+}

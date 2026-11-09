@@ -1,6 +1,7 @@
 # `.herdr/todos.json` — schema v1
 
-单一真相：一个项目的全部待办只存在这一个文件里（**不要**在仓库里再建一份 md 副本）。
+单一真相：一个项目的**未归档**待办只存在 `todos.json` 里；归档条目存在旁边的 `archive.json`（见「归档」）。
+（**不要**在仓库里再建一份 md 副本。）
 路径 = `<git rev-parse --show-toplevel 优先，否则 cwd>/.herdr/todos.json`，
 用 git 顶层保证在子目录里打开 space 时仍是同一个列表；非 git 目录退化为 cwd。
 
@@ -34,9 +35,22 @@
 | `doing_by` | `"me" \| "agent:<名字>" \| null` | 可选，默认不写 | 正在做的人。`todo start` 按当前身份写；状态离开 doing（含 done）时清空。 |
 | `run` | `{agent,address,session,model,provider,cost,branch,commit} \| null` | 可选，默认不写 | 完成时的运行信息。`todo done` 自动采集；**不要手填**，也仅 8 个键、值均为字符串、空串删除、全空则整段省略。 |
 | `comments` | `{at,by,text}[]` | 可选，默认不写 | 评论，**按插入顺序**（不排序），`text` 去空白后为空则该项丢弃，最多 50 条（超出丢最旧）。`todo comment` 追加。 |
+| `archived_at` | ISO 8601 `string` | 仅归档文档，写入时必填 | 归档时刻。面板「已归档」按它倒序。 |
+| `archived_by` | `"me" \| "agent:<名字>" \| null` | 仅归档文档 | 归档人，`todo archive` 写 `whoami()` / `--by`。 |
+| `archived_from` | `"todo" \| "doing" \| "blocked" \| "done" \| null` | 仅归档文档 | 归档前的状态，仅供展示；恢复一律回到 `todo`。 |
 
 四个新字段全部可选，**null / 空数组 / 空对象一律不写进 JSON**，保持文件干净、diff 最小；
 schema 仍为 `1`（读取旧文件时缺省，不补 null）。
+归档三字段只在 `archive.json` 里出现；`todos.json` 即使内存里带着它们，序列化时也会被丢掉（键序固定，两份实现逐字节一致）。
+
+## 归档（`.herdr/archive.json`）
+
+- 文档形状与 `todos.json` 完全相同（`schema: 1` / `project` / `updated` / `todos[]`），只是每个条目多 `archived_at` / `archived_by` / `archived_from`。
+- **为什么分文件**：面板每 5 秒重读的只是 `todos.json`；归档历史不进入这条热路径。归档文件只在打开「已归档」视图（或执行 `todo archived/restore/archive`）时读取。
+- **写入顺序**：先原子写 `archive.json`，再原子写 `todos.json`（两边各自 CAS / 锁）。中途失败最坏是多一份副本，不会丢条目；按 `id` 去重，重试幂等。
+- **只读**：归档条目不能改状态/备注/优先级，不能删，也不能发出去；唯一的写操作是 `restore`。
+- **恢复**：条目回到 `todos.json`，`status` 置 `todo`，清空 `done_at` / `done_by` / `doing_by` 与三个归档字段，保留 `id`、`created`、`comments`、`run` 历史。
+- 归档文件缺失 = 没有归档；文件损坏 = 「已归档」视图显示错误条，不影响未归档列表。
 
 ## 身份与 run 采集规则
 
@@ -62,6 +76,7 @@ schema 仍为 `1`（读取旧文件时缺省，不补 null）。
 
 `todo`（待办）→ `doing`（进行中）→ `done`（完成），另有 `blocked`（阻塞）。
 这就是 UI 的四组，不再扩张。组顺序固定 `todo, doing, blocked, done`。
+**归档不是第五种状态**：它是条目离开列表（搬到 `archive.json`）的动作，原状态记在 `archived_from`。
 
 ## `due` 规则
 
@@ -85,16 +100,21 @@ schema 仍为 `1`（读取旧文件时缺省，不补 null）。
 location() -> { cwd, on }
 resolveRoot(cwd, on = null) -> Promise<string|null>
 todoPath(root) -> string
+archivePath(root) -> string             // <root>/.herdr/archive.json
 EMPTY(project) -> doc
 newId() -> string
 today(now = new Date()) -> "YYYY-MM-DD"
 parseDoc(text) -> doc | throws
 normalize(doc) -> doc
 serialize(doc) -> string            // 2 空格缩进 + 结尾换行 + todos 按 id 排序
+serializeArchive(doc) -> string     // 同上，但额外包含 archived_at/archived_by/archived_from
+archivedCopy(item, at, by) -> item  // 归档用的副本（记 archived_from = 原 status）
+restoredCopy(item, at) -> item      // 恢复用的条目（status: todo，清归档与完成标记）
 groupAndSort(todos) -> [{ status, items }]   // 四个组全给，空组 items: []
 dueState(due, todayArg?) -> "overdue"|"today"|"soon"|null
 resolveRef(todos, ref) -> item|null  // "#3" / "3" / 完整 id / 唯一 id 前缀
 readDoc(root, on = null) -> Promise<{ path, text, doc, error }>
+readArchive(root, on = null) -> Promise<{ path, text, doc, error }>   // archive.json，懒加载
 writeDoc(root, doc, expected) -> Promise<null>   // CAS；expected 为 null 表示新建
 ```
 
@@ -107,7 +127,9 @@ writeDoc(root, doc, expected) -> Promise<null>   // CAS；expected 为 null 表�
 ```markdown
 ## 项目待办
 - 待办在 `.herdr/todos.json`（单一真相，勿新建 md 副本）。
+- 归档在 `.herdr/archive.json`：不在列表读取路径上，只在「已归档」里看；归档项只读，可恢复为待办。
 - 读：`todo list --json`；改状态：`todo start|done|block <序号|id>`；新增：`todo add "..."`。
+- 归档 / 恢复：`todo archive <序号|id>...` / `todo restore <序号|id>...` / `todo archived`。
 - 没有该文件时执行 `todo init`；手改 JSON 时只改 `todos[]` 里自己的条目。
 - 状态只有 todo/doing/blocked/done；`due` 是 `YYYY-MM-DD` 或省略。
 - 完成后必须把对应条目 `status` 改为 done，并更新该条的 `updated`。

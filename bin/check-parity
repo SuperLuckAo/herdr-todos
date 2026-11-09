@@ -1,0 +1,57 @@
+#!/bin/bash
+# 字节一致性自检：同一份 fixture 分别经过面板数据层（store.js）与 CLI（bin/todo）
+# 归一化 + 序列化，两份输出必须逐字节相同（todos.json 与 archive.json 各一次）。
+# 这是「两个写者不会把对方的文件改乱」的唯一硬保证。
+set -euo pipefail
+DIR="$(cd "$(dirname "$0")/.." && pwd)"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+
+cp "$DIR/store.js" "$TMP/"
+echo '{"type":"module"}' > "$TMP/package.json"
+mkdir -p "$TMP/node_modules/herdr"
+cat > "$TMP/node_modules/herdr/index.js" <<'EOF'
+const node = () => new Proxy(function () {}, {
+  get: (_t, k) => (k === "then" ? undefined : node()), apply: () => node(),
+});
+const N = node();
+export const spaces = () => []; export const panes = () => []; export const focused = () => null;
+export const exec = async () => ({ code: 0, stdout: "" });
+export const readTextFile = async () => null;
+export const writeTextFile = async () => null;
+export default N;
+EOF
+cat > "$TMP/probe.mjs" <<'EOF'
+import fs from "node:fs";
+import { parseDoc, serialize, serializeArchive } from "./store.js";
+const raw = fs.readFileSync(process.argv[2], "utf8");
+const doc = parseDoc(raw);
+fs.writeFileSync(process.argv[3], serialize(doc));
+fs.writeFileSync(process.argv[4], serializeArchive(doc));
+EOF
+(cd "$TMP" && node probe.mjs "$DIR/tests/fixture.json" js-todos.json js-archive.json)
+
+python3 - "$DIR" "$TMP" <<'PY'
+import importlib.machinery, importlib.util, sys
+root, tmp = sys.argv[1], sys.argv[2]
+loader = importlib.machinery.SourceFileLoader("todocli", f"{root}/bin/todo")
+spec = importlib.util.spec_from_loader("todocli", loader)
+mod = importlib.util.module_from_spec(spec)
+loader.exec_module(mod)
+with open(f"{root}/tests/fixture.json", encoding="utf-8") as stream:
+    doc = mod.parse_doc(stream.read())
+with open(f"{tmp}/py-todos.json", "w", encoding="utf-8") as stream:
+    stream.write(mod.serialize(doc))
+with open(f"{tmp}/py-archive.json", "w", encoding="utf-8") as stream:
+    stream.write(mod.serialize_archive(doc))
+PY
+
+fail=0
+for name in todos archive; do
+  if diff -u "$TMP/js-$name.json" "$TMP/py-$name.json" > "$TMP/$name.diff"; then
+    echo "PASS $name.json 字节一致"
+  else
+    echo "FAIL $name.json 不一致："; head -30 "$TMP/$name.diff"; fail=1
+  fi
+done
+exit "$fail"

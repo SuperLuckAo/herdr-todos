@@ -64,6 +64,15 @@ export function todoPath(root) {
   return `${String(root || "").replace(/[\\/]+$/, "")}/.herdr/todos.json`;
 }
 
+/**
+ * `<root>/.herdr/archive.json` — archived todos live in their own file so the
+ * list the panel reads on every refresh never grows with history. Nothing reads
+ * this file until the 已归档 view is opened.
+ */
+export function archivePath(root) {
+  return `${String(root || "").replace(/[\\/]+$/, "")}/.herdr/archive.json`;
+}
+
 /** `.herdr/.gitignore`: `*` keeps the folder out of git, empty lets it in. */
 export function gitignorePath(root) {
   return `${String(root || "").replace(/[\\/]+$/, "")}/.herdr/.gitignore`;
@@ -95,7 +104,12 @@ function dayNumber(date) {
   if (typeof date !== "string" || !DUE.test(date)) return null;
   const [y, m, d] = date.split("-").map(Number);
   const ms = Date.UTC(y, m - 1, d);
-  return Number.isFinite(ms) ? Math.floor(ms / 86400000) : null;
+  if (!Number.isFinite(ms)) return null;
+  // Date.UTC rolls over out-of-range days (2026-13-40 -> 2027-02-09); the CLI
+  // drops such dates, so the panel must too — same bytes, same meaning.
+  const check = new Date(ms);
+  if (check.getUTCFullYear() !== y || check.getUTCMonth() !== m - 1 || check.getUTCDate() !== d) return null;
+  return Math.floor(ms / 86400000);
 }
 
 /**
@@ -125,7 +139,7 @@ function canonical(entry, title, status, now) {
     note: text(entry.note),
     status,
     priority: PRIORITIES.includes(entry.priority) ? entry.priority : "p2",
-    due: DUE.test(text(entry.due)) ? entry.due : null,
+    due: dayNumber(entry.due) === null ? null : entry.due,
     tags: Array.isArray(entry.tags)
       ? entry.tags.filter((tag) => typeof tag === "string" && tag.trim()).map((tag) => tag.trim())
       : [],
@@ -139,6 +153,10 @@ function canonical(entry, title, status, now) {
     created_by: identity(entry.created_by),
     done_by: identity(entry.done_by),
     doing_by: identity(entry.doing_by),
+    // Only archive documents carry these; the list document drops them on write.
+    archived_at: typeof entry.archived_at === "string" ? entry.archived_at : null,
+    archived_by: identity(entry.archived_by),
+    archived_from: STATUSES.includes(entry.archived_from) ? entry.archived_from : null,
     run: runInfo(entry.run),
     comments: commentList(entry.comments),
   };
@@ -159,16 +177,18 @@ export function normalize(doc) {
   return { schema: 1, project: text(source.project), updated: now, todos };
 }
 
-const KEYS = ["id", "title", "note", "status", "priority", "due", "tags", "owner", "created", "updated", "done_at", "sent"];
+export const KEYS = ["id", "title", "note", "status", "priority", "due", "tags", "owner", "created", "updated", "done_at", "sent"];
+/** Archive documents: the same keys plus the archive stamp, so both writers agree byte for byte. */
+export const ARCHIVE_KEYS = [...KEYS, "archived_at", "archived_by", "archived_from"];
 
 // A fixed key order is what makes two documents comparable as strings.
-function pick(item) {
+function pick(item, keys = KEYS) {
   const out = {};
-  for (const name of KEYS) out[name] = item[name] === undefined ? null : item[name];
+  for (const name of keys) out[name] = item[name] === undefined ? null : item[name];
   out.note = text(out.note);
   out.tags = Array.isArray(out.tags) ? out.tags.filter((tag) => typeof tag === "string") : [];
   out.sent = Array.isArray(out.sent) ? out.sent.filter(isObject) : [];
-  out.due = DUE.test(text(out.due)) ? out.due : null;
+  out.due = dayNumber(out.due) === null ? null : out.due;
   out.owner = typeof out.owner === "string" ? out.owner : null;
   out.done_at = typeof out.done_at === "string" ? out.done_at : null;
   out.status = STATUSES.includes(out.status) ? out.status : "todo";
@@ -188,12 +208,12 @@ function pick(item) {
 }
 
 /** 2-space indent, trailing newline, `todos` sorted by id. */
-export function serialize(doc) {
+function serializeDoc(doc, keys) {
   const source = isObject(doc) ? doc : {};
   const todos = (Array.isArray(source.todos) ? source.todos : [])
     .filter(isObject)
     .sort((a, b) => String(a.id ?? "").localeCompare(String(b.id ?? "")))
-    .map(pick);
+    .map((item) => pick(item, keys));
   const out = {
     schema: 1,
     project: text(source.project),
@@ -201,6 +221,36 @@ export function serialize(doc) {
     todos,
   };
   return `${JSON.stringify(out, null, 2)}\n`;
+}
+
+/** The `.herdr/todos.json` layout (no archive keys). */
+export function serialize(doc) {
+  return serializeDoc(doc, KEYS);
+}
+
+/** The `.herdr/archive.json` layout (`bin/todo` writes the same bytes). */
+export function serializeArchive(doc) {
+  return serializeDoc(doc, ARCHIVE_KEYS);
+}
+
+/** The archived copy of `item`: stamps who/when and keeps the original status. */
+export function archivedCopy(item, at, by) {
+  return { ...item, archived_at: at, archived_by: by, archived_from: item.status, updated: at };
+}
+
+/** The todo a restored item becomes: back to 待办, archive stamp dropped. */
+export function restoredCopy(item, at) {
+  return {
+    ...item,
+    status: "todo",
+    archived_at: null,
+    archived_by: null,
+    archived_from: null,
+    done_at: null,
+    done_by: null,
+    doing_by: null,
+    updated: at,
+  };
 }
 
 function sortKey(item, reference) {
@@ -308,6 +358,18 @@ export function resolveRef(todos, ref) {
 /** Reads the file: `{ path, text, doc, error }`; `text` null when it does not exist. */
 export async function readDoc(root, on = null) {
   const path = todoPath(root);
+  const source = await readTextFile(path, { on });
+  if (source === null) return { path, text: null, doc: null, error: null };
+  try {
+    return { path, text: source, doc: parseDoc(source), error: null };
+  } catch (error) {
+    return { path, text: source, doc: null, error: messageOf(error) };
+  }
+}
+
+/** Reads `.herdr/archive.json`; same shape as `readDoc`, `text` null when absent. */
+export async function readArchive(root, on = null) {
+  const path = archivePath(root);
   const source = await readTextFile(path, { on });
   if (source === null) return { path, text: null, doc: null, error: null };
   try {

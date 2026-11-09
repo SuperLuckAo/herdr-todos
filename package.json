@@ -1,0 +1,33 @@
+{
+  "name": "herdr-todos",
+  "version": "0.2.0",
+  "description": "Herdr 的待办面板 + todo CLI：每个项目一份 .herdr/todos.json，归档独立成 .herdr/archive.json",
+  "type": "module",
+  "bin": {
+    "todo": "bin/todo"
+  },
+  "files": [
+    "mod.json",
+    "main.js",
+    "store.js",
+    "ui.js",
+    "send.js",
+    "send-dialog.js",
+    "schema.md",
+    "protocol.md",
+    "todo.svg",
+    "icons/",
+    "bin/",
+    "install.sh",
+    "uninstall.sh"
+  ],
+  "scripts": {
+    "check": "herdr-app check . && bin/check-render && bin/check-cli && bin/check-parity"
+  },
+  "keywords": [
+    "herdr",
+    "mod",
+    "todos",
+    "agents"
+  ]
+}
