@@ -1,0 +1,79 @@
+#!/bin/bash
+# Renders the send dialog without the GUI: it stubs herdr/gpui and runs
+# init + render + the expanded-card path, which `herdr-app check` never touches
+# (that one only renders the pane, so a missing identifier in the dialog ships
+# silently). Prints PASS or the failing message.
+set -u
+DIR="$(cd "$(dirname "$0")/.." && pwd)"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+mkdir -p "$TMP/node_modules/herdr" "$TMP/node_modules/gpui-kit" "$TMP/node_modules/gpui-base"
+cp "$DIR"/{send-dialog.js,send.js,ui.js,store.js} "$TMP"/
+echo '{"type":"module"}' > "$TMP/package.json"
+
+cat > "$TMP/node_modules/gpui-kit/index.js" <<'EOF'
+const node = () => new Proxy(function () {}, {
+  get: (_t, k) => (k === "then" ? undefined : k === Symbol.toPrimitive ? () => "" : node()),
+  apply: () => node(),
+});
+const N = node();
+export const div = N, svg = N, image = N, hsv = N, View = class {};
+export default N;
+EOF
+cp "$TMP/node_modules/gpui-kit/index.js" "$TMP/node_modules/gpui-base/index.js"
+cat >> "$TMP/node_modules/gpui-base/index.js" <<'EOF'
+const fakeState = () => ({ value: () => "", set_value() {}, on() {}, focus() {}, set_auto_grow() {} });
+export const h_flex = N, v_flex = N, Input = N, Textarea = N, Popover = N;
+export const InputState = { new: fakeState }, TextareaState = { new: fakeState };
+EOF
+cat > "$TMP/node_modules/herdr/index.js" <<'EOF'
+const node = () => new Proxy(function () {}, {
+  get: (_t, k) => (k === "then" ? undefined : node()), apply: () => node(),
+});
+const N = node();
+export const theme = () => new Proxy({}, { get: () => "#000" });
+export const props = () => globalThis.__PROPS__ ?? {};
+export const pref = () => ""; export const setPref = () => {}; export const setShared = () => {};
+export const closeOverlay = () => {}; export const notify = () => {}; export const nextCommand = () => false;
+export const agents = () => []; export const knownAgents = () => []; export const spaces = () => [];
+export const focused = () => null; export const focusedAgent = () => null; export const activeSpace = () => null;
+export const spaceAgents = () => []; export const home = () => "/tmp"; export const settings = () => ({});
+export const hc = () => {}; export const run = () => {}; export const openOverlay = () => {};
+export const layout = N, panes = N, appHome = () => "/tmp";
+export default N;
+EOF
+cat > "$TMP/probe.mjs" <<'EOF'
+globalThis.__PROPS__ = {
+  dialog: "send", root: "/tmp", project: "probe", sent: "probe.sent", ids: ["t1"],
+  items: [
+    { id: "t1", number: 3, title: "带备注与评论的条目", priority: "p1", due: "2026-11-08",
+      status: "doing", note: "备注内容，用来验证渲染与换行。",
+      tags: ["ui", "api"], created_by: "me", doing_by: "agent:pi", done_by: "", done_at: "",
+      comments: [
+        { at: new Date(Date.now() - 3600000).toISOString(), by: "agent:pi", text: "第一条评论。" },
+        { at: new Date().toISOString(), by: "me", text: "第二条评论，稍长一些以验证换行。" },
+      ] },
+    { id: "t2", number: 4, title: "已完成且无备注", priority: "p2", due: "", status: "done",
+      note: "", tags: [], created_by: "agent:pi", doing_by: "", done_by: "agent:pi",
+      done_at: new Date().toISOString(), comments: [] },
+  ],
+};
+const cx = {
+  spawn: async (fn) => { await fn(cx); },
+  timer: { after: (_ms, fn) => fn() },
+  focus_handle: () => ({}), notify: () => {}, write_to_clipboard: () => {}, stop_propagation: () => {},
+};
+const { SendDialog } = await import("./send-dialog.js");
+try {
+  const d = new SendDialog();
+  d.init({}, cx);
+  d.render(cx);
+  for (const id of ["t1", "t2"]) { d.openCard = id; d.render(cx); }
+  console.log("PASS 弹窗与展开详情渲染通过");
+} catch (error) {
+  console.log("FAIL", error.message);
+  console.log((error.stack || "").split("\n").slice(1, 4).join("\n"));
+  process.exitCode = 1;
+}
+EOF
+cd "$TMP" && node probe.mjs
