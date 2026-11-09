@@ -1,26 +1,8 @@
-// Sending todos to an agent: the markdown, which agent, and how it is delivered.
-// No rendering here; `main.js` owns the state and calls these.
+// 发送：把待办拼成 markdown，选 agent，经 `hc send` / startAgent 投递。
+
 import { agents, spaces, run, hc, knownAgents } from "herdr";
 
-const text = (value, fallback = "") => (typeof value === "string" ? value : fallback);
-
-/** Everything the mod remembers between restarts lives under this prefix. */
-const PREFIX = "todos.";
-export function pref(key, fallback) {
-  try {
-    const stored = localStorage.getItem(PREFIX + key);
-    return stored === null ? fallback : JSON.parse(stored);
-  } catch {
-    return fallback;
-  }
-}
-export function setPref(key, value) {
-  try {
-    localStorage.setItem(PREFIX + key, JSON.stringify(value));
-  } catch {
-    // A full or disabled store must not break the pane.
-  }
-}
+import { text, PREFIX } from "./prefs.js";
 
 /**
  * The message from the plan: one line per todo with its inline `#number`,

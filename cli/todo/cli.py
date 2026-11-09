@@ -1,0 +1,145 @@
+"""命令行入口：argparse 定义、退出码、把 `main()` 交给 bin/todo。"""
+
+import argparse
+import sys
+
+from .errors import TodoError
+from .schema import PRIORITIES
+from .commands import cmd_add, cmd_agents, cmd_archive, cmd_archived, cmd_comment, cmd_due, cmd_git, cmd_init, cmd_list, cmd_note, cmd_restore, cmd_rm, cmd_send, cmd_status
+
+def add_json_flag(parser):
+    parser.add_argument("--json", action="store_true", help="机器可读输出")
+
+def add_by_flag(parser):
+    parser.add_argument("--by", metavar="IDENTITY", help="操作人：me / agent:<名字>（默认按环境自动识别）")
+
+def add_run_flags(parser):
+    parser.add_argument("--no-run", action="store_true", help="不采集 run（分支/commit/会话等）")
+    for name, help_text in (
+        ("address", "$HC_TERMINAL_ID"),
+        ("session", "$PI_SESSION_ID"),
+        ("model", "$PI_MODEL"),
+        ("provider", "$PI_PROVIDER"),
+        ("cost", "本次花费，只能显式传，无环境变量来源"),
+        ("branch", "分支名（默认取 git 当前分支）"),
+        ("commit", "提交（默认取 git 最近一次短哈希）"),
+    ):
+        parser.add_argument(f"--{name}", metavar="TEXT", help=f"覆盖 run.{name}（{help_text}）")
+
+def build_parser():
+    parser = argparse.ArgumentParser(
+        prog="todo",
+        description="项目待办 CLI（.herdr/todos.json, schema v1）",
+    )
+    sub = parser.add_subparsers(dest="command", metavar="<command>")
+
+    init = sub.add_parser("init", help="创建 .herdr/todos.json（幂等）")
+    init.add_argument("--git", action="store_true", help="同步到 git（默认写入 .herdr/.gitignore 不入库）")
+    add_by_flag(init)
+    init.set_defaults(func=cmd_init)
+
+    git_cmd = sub.add_parser("git", help="切换是否入库（on / off）")
+    git_cmd.add_argument("state", choices=["on", "off"])
+    git_cmd.set_defaults(func=cmd_git)
+
+    listing = sub.add_parser("list", help="列出待办")
+    listing.add_argument("--status", action="append", metavar="STATUS", help="todo/doing/blocked/done，可重复")
+    listing.add_argument("--due", metavar="WHEN", help="today / overdue / soon / none")
+    add_json_flag(listing)
+    listing.set_defaults(func=cmd_list)
+
+    add = sub.add_parser("add", help="新增待办")
+    add.add_argument("title", nargs="+", metavar="标题")
+    for priority in PRIORITIES:
+        add.add_argument(f"--{priority}", action="store_true", help=f"优先级 {priority}")
+    add.add_argument("--due", metavar="YYYY-MM-DD", help="截止日期")
+    add.add_argument("--tag", action="append", metavar="TAG", help="标签，可重复")
+    add.add_argument("--note", metavar="TEXT", help="备注")
+    add.add_argument("--owner", metavar="NAME", help="负责人/agent")
+    add_by_flag(add)
+    add_json_flag(add)
+    add.set_defaults(func=cmd_add)
+
+    for name, status, text_help in (
+        ("start", "doing", "置为 doing"),
+        ("done", "done", "置为 done（写 done_at / done_by / run）"),
+        ("block", "blocked", "置为 blocked"),
+        ("todo", "todo", "退回 todo（清 done_at）"),
+    ):
+        status_parser = sub.add_parser(name, help=text_help)
+        status_parser.add_argument("refs", nargs="+", metavar="序号|id")
+        add_by_flag(status_parser)
+        if status == "done":
+            add_run_flags(status_parser)
+        add_json_flag(status_parser)
+        status_parser.set_defaults(func=lambda args, s=status: cmd_status(args, s))
+
+    remove = sub.add_parser("rm", help="删除待办")
+    remove.add_argument("refs", nargs="+", metavar="序号|id")
+    add_by_flag(remove)
+    add_json_flag(remove)
+    remove.set_defaults(func=cmd_rm)
+
+    due = sub.add_parser("due", help="设置/清除截止日期")
+    due.add_argument("refs", nargs="+", metavar="序号|id")
+    due.add_argument("value", metavar="YYYY-MM-DD|none")
+    add_by_flag(due)
+    add_json_flag(due)
+    due.set_defaults(func=cmd_due)
+
+    note = sub.add_parser("note", help="设置备注（省略文本即清空）")
+    note.add_argument("ref", metavar="序号|id")
+    note.add_argument("text", nargs="*", metavar="文本")
+    add_by_flag(note)
+    add_json_flag(note)
+    note.set_defaults(func=cmd_note)
+
+    comment = sub.add_parser("comment", help="追加一条评论")
+    comment.add_argument("ref", metavar="序号|id")
+    comment.add_argument("text", nargs="+", metavar="文本")
+    add_by_flag(comment)
+    add_json_flag(comment)
+    comment.set_defaults(func=cmd_comment)
+
+    send = sub.add_parser("send", help="拼出/发送给 agent 的 markdown")
+    send.add_argument("refs", nargs="+", metavar="序号|id")
+    send.add_argument("--to", metavar="AGENT", help="交给 hc send <agent> <text>")
+    send.set_defaults(func=cmd_send)
+
+    archive = sub.add_parser("archive", help="归档（移到 .herdr/archive.json，从列表移出）")
+    archive.add_argument("refs", nargs="+", metavar="序号|id")
+    add_by_flag(archive)
+    add_json_flag(archive)
+    archive.set_defaults(func=cmd_archive)
+
+    restore = sub.add_parser("restore", help="把已归档条目恢复为待办")
+    restore.add_argument("refs", nargs="+", metavar="序号|id")
+    add_by_flag(restore)
+    add_json_flag(restore)
+    restore.set_defaults(func=cmd_restore)
+
+    archived = sub.add_parser("archived", help="列出已归档条目（新归档在前）")
+    add_json_flag(archived)
+    archived.set_defaults(func=cmd_archived)
+
+    agents = sub.add_parser("agents", help="打印协议片段，--write 追加到项目 AGENTS.md")
+    agents.add_argument("--write", action="store_true", help="追加到项目根 AGENTS.md（已有该段则不改）")
+    agents.set_defaults(func=cmd_agents)
+
+    return parser
+
+def main(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if not getattr(args, "func", None):
+        parser.print_help(sys.stderr)
+        return 1
+    try:
+        return args.func(args)
+    except TodoError as error:
+        print(f"todo: {error}", file=sys.stderr)
+        return error.code
+    except BrokenPipeError:
+        return 0
+    except KeyboardInterrupt:
+        return 130

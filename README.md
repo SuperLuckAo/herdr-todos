@@ -14,17 +14,17 @@ Herdr 的**待办面板**（mod）+ **`todo` CLI**：每个项目一份 `.herdr/
 git clone <repo> herdr-todos && cd herdr-todos
 
 # 开发模式（默认）：把本仓库软链成 Herdr 的 mod，改代码即热重载
-./install.sh --cli
+./scripts/install.sh --cli
 
 # 装一份快照（给别人/别的机器），可选改名
-./install.sh --copy --name todos --cli
+./scripts/install.sh --copy --name todos --cli
 ```
 
-`install.sh` 只动 `~/.config/herdr-app/mods/<name>` 和（可选）`~/.local/bin/todo`，
-**从不写任何项目的 `.herdr/`**。升级就是再跑一次 `install.sh --force`（或 `git pull`），
+`scripts/install.sh` 只动 `~/.config/herdr-app/mods/<name>` 和（可选）`~/.local/bin/todo`，
+**从不写任何项目的 `.herdr/`**。升级就是再跑一次 `scripts/install.sh --force`（或 `git pull`），
 数据（`todos.json` / `archive.json`）和面板偏好（localStorage）都不在 mod 目录里，不会被覆盖。
 
-卸载：`./uninstall.sh --cli`（只删 mod 目录与 CLI 软链，项目数据原样保留）。
+卸载：`./scripts/uninstall.sh --cli`（只删 mod 目录与 CLI 软链，项目数据原样保留）。
 
 ## 首次使用
 
@@ -85,37 +85,43 @@ todo agents [--write]                        # 打印 / 追加 AGENTS.md 协议�
 
 ```
 mod.json          Herdr 的面板清单（place/title/focusable）
-main.js           视图：数据流、CAS 写入、筛选/选择/编辑状态、动作
-store.js          数据层：路径、schema v1 归一化/序列化、排序、归档文档
-ui.js             渲染层：头部/工具栏/列表/行/详情/多选条（无 IO）
-send.js           发送的偏好与消息拼装
-send-dialog.js    发送对话框（overlay）
-schema.md         字段、状态、并发、归档、AGENTS 协议片段
-protocol.md       给项目 AGENTS.md 的片段与 CLI 速查
-bin/todo          CLI（Python 3，stdlib）
-bin/check-render  无 GUI 渲染自检（发送对话框 + 展开详情 + 归档视图/多选条）
-bin/check-cli     CLI 全链路自检（归档/恢复/字段形状）
-bin/check-parity  面板数据层与 CLI 的序列化字节一致性（tests/fixture.json）
-bin/check-wiring  布局接线自检（面板是否真的在 layout 里）
-install.sh        本地安装（软链 / 复制，可改名，可装 CLI）
-uninstall.sh      卸载（不碰数据）
+main.js           mod 入口：唯一职责是转发给 src/main.js
+src/
+  main.js         视图 + 数据流：CAS 写入、筛选/选择/编辑状态、动作
+  paths.js        资源前缀 MOD_PREFIX（`mods/todos/` 在全仓只出现这一次）
+  store/          数据层：schema、doc（归一化/序列化）、paths、query、archive、io
+  ui/             渲染层（无 IO）：theme、primitives、chrome、filters、list、detail、shell
+  send/           发送：prefs（偏好）、compose（消息拼装）、dialog（overlay）
+assets/           todo.svg + icons/（Lucide 24×24，currentColor）
+bin/todo          CLI 启动器（Python 3，仅标准库）
+cli/todo/         CLI 实现：schema、doc、query、paths、identity、io、render、templates、commands、cli
+docs/             schema.md（字段/并发/归档）、protocol.md（AGENTS 片段）、architecture.md
+scripts/          install.sh、uninstall.sh、check-render、check-cli、check-parity、check-wiring.sh
+tests/            fixture.json（两套实现的字节基准）+ store.test.mjs（数据层单测）
 ```
+
+分层约束：`store/` 不 import `ui/`，`ui/` 不碰文件 IO（所有读写都在 `src/main.js`），
+`cli/todo/` 与 `src/store/` 是同一份 schema 的两套同构实现。详见
+[docs/architecture.md](docs/architecture.md)。
 
 ## 开发
 
 ```bash
-herdr-app check .   # 必须通过：加载 mod 并渲染一次
-bin/check-render    # 发送对话框、展开详情、归档视图与多选条
-bin/check-cli       # CLI：init/add/comment/archive/archived/restore + 字段断言
-bin/check-parity    # 同一 fixture 经两套实现序列化后必须逐字节一致
-bin/check-wiring    # layout 里是否还挂着 todos 面板
+npm run check        # 全部门禁：mod 加载 + 渲染 + CLI + 字节一致
+npm test             # 数据层单测（node --test，不需要 Herdr 在跑）
+
+herdr-app check .    # 加载 mod 并渲染一次
+scripts/check-render # 发送对话框、展开详情、归档视图与多选条
+scripts/check-cli    # CLI：init/add/comment/archive/archived/restore + 字段断言
+scripts/check-parity # 同一 fixture 经两套实现序列化后必须逐字节一致
+scripts/check-wiring.sh  # layout 里是否还挂着 todos 面板（本机环境相关）
 ```
 
 `gpui-kit.d.ts` / `herdr.d.ts` 由 Herdr 每次启动重写，已 gitignore。
 
 ## 已知限制
 
-- 资源路径是字面量 `mods/todos/...`（Herdr 的 mod.clone 也靠改写它）；用别的目录名安装时
-  `install.sh --name` 会自动改写。
+- 资源路径是字面量 `mods/todos/...`，只在 `src/paths.js` 定义一次（Herdr 的 mod.clone 也靠改写它）；
+  用别的目录名安装时 `scripts/install.sh --name` 会自动改写。
 - 远程 space 上的项目：面板只读（`writeTextFile` 没有远端参数），写请在本机。
 - schema 只认 `1`：读到别的版本一律只读，绝不写回。

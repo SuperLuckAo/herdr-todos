@@ -9,7 +9,7 @@ CLI_DIR="${HOME}/.local/bin"
 
 usage() {
   cat <<'EOF'
-用法: ./uninstall.sh [选项]
+用法: ./scripts/uninstall.sh [选项]
 
   --name NAME   mod 目录名（默认 todos）
   --dir DIR     mods 目录（默认 ~/.config/herdr-app/mods）

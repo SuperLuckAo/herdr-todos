@@ -16,7 +16,7 @@ FORCE="no"
 
 usage() {
   cat <<'EOF'
-用法: ./install.sh [选项]
+用法: ./scripts/install.sh [选项]
 
   --name NAME   mod 目录名（默认 todos；非 todos 时会改写代码里的 mods/todos/ 资源前缀）
   --copy        复制一份安装，而不是软链（软链默认，开发改代码即热重载）
@@ -46,7 +46,7 @@ case "$NAME" in
 esac
 
 TARGET="$DIR/$NAME"
-REPO_REAL="$(cd "$HERE" && pwd -P)"
+REPO_REAL="$(cd "$HERE/.." && pwd -P)"
 INSTALLED="no"
 
 if [ -e "$TARGET" ] || [ -L "$TARGET" ]; then
@@ -72,8 +72,8 @@ if [ "$INSTALLED" = "no" ]; then
     mkdir -p "$TARGET"
     # 只复制运行需要的文件（不含 .git / .herdr 本地待办 / 生成类型文件）
     (cd "$REPO_REAL" && rsync -a \
-      --exclude '.git' --exclude '.herdr' --exclude 'gpui-kit.d.ts' --exclude 'herdr.d.ts' \
-      --exclude '.DS_Store' ./ "$TARGET"/)
+      --exclude '.git' --exclude '.herdr' --exclude '.github' --exclude 'gpui-kit.d.ts' \
+      --exclude 'cli' --exclude 'tests' --exclude 'scripts' --exclude '.DS_Store' ./ "$TARGET"/)
     if [ "$NAME" != "todos" ]; then
       # 资源路径是字面量 `mods/todos/...`（Herdr 的 mod.clone 也是这么改的）
       find "$TARGET" -type f \( -name '*.js' -o -name '*.md' \) | while read -r file; do

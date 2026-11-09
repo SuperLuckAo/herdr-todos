@@ -1,6 +1,6 @@
 {
   "name": "herdr-todos",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Herdr 的待办面板 + todo CLI：每个项目一份 .herdr/todos.json，归档独立成 .herdr/archive.json",
   "type": "module",
   "bin": {
@@ -9,21 +9,29 @@
   "files": [
     "mod.json",
     "main.js",
-    "store.js",
-    "ui.js",
-    "send.js",
-    "send-dialog.js",
-    "schema.md",
-    "protocol.md",
-    "todo.svg",
-    "icons/",
+    "src/",
+    "assets/",
+    "docs/",
     "bin/",
-    "install.sh",
-    "uninstall.sh"
+    "scripts/install.sh",
+    "scripts/uninstall.sh",
+    "README.md",
+    "LICENSE"
   ],
   "scripts": {
-    "check": "herdr-app check . && bin/check-render && bin/check-cli && bin/check-parity"
+    "check": "npm run check:mod && npm run check:render && npm run check:cli && npm run check:parity",
+    "check:mod": "herdr-app check .",
+    "check:render": "scripts/check-render",
+    "check:cli": "scripts/check-cli",
+    "check:parity": "scripts/check-parity",
+    "check:wiring": "scripts/check-wiring.sh",
+    "test": "node --test tests/*.test.mjs"
   },
+  "engines": {
+    "node": ">=20",
+    "python": ">=3.9"
+  },
+  "license": "MIT",
   "keywords": [
     "herdr",
     "mod",

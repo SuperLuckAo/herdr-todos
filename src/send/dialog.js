@@ -1,19 +1,19 @@
 // The 发送给 Agent dialog of Todos, opened as an overlay of the same mod:
 //   openOverlay({ mod: "todos", kind: "dialog", width: 640, height: 560,
 //                 props: { dialog: "send", ids, items, root, project, sent } })
-// main.js hands this class the copy when props().dialog === "send". `items` is
+// src/main.js hands this class the copy when props().dialog === "send". `items` is
 // the read-only `{number, title}[]` of the picked todos (already gathered by
-// main.js, which also passes what composeMessage needs); `sent` is the shared key
+// src/main.js, which also passes what composeMessage needs); `sent` is the shared key
 // the dialog sets once the message went out, so the panel can clear its pick.
-// The message is the existing markdown list from send.js plus the person's note
-// as a trailing "## 补充说明" section; delivery is still send.js `hc send` /
+// The message is the existing markdown list from compose.js plus the person's note
+// as a trailing "## 补充说明" section; delivery is still compose.js `hc send` /
 // `startAgent`, nothing here talks to `hc` directly.
 // Esc closes, cmd-enter sends.
 import { div } from "gpui-kit";
 import { v_flex, h_flex, Textarea, TextareaState, Popover } from "gpui-base";
 import { props, closeOverlay, theme, setShared, notify } from "herdr";
-import { appendNote, composeMessage, focusedAgent, installedAgents, sendTo, spaceAgents, activeSpace, startAgent, pref, setPref } from "./send.js";
-import { badge, priorityTone, relTime, factsBlock, identityBlock } from "./ui.js";
+import { appendNote, composeMessage, focusedAgent, installedAgents, sendTo, spaceAgents, activeSpace, startAgent, pref, setPref } from "./index.js";
+import { badge, priorityTone, relTime, factsBlock, identityBlock } from "../ui/index.js";
 
 const MAX_ROWS = 5;
 // 5 cards of 34 + 4 gaps of 6; taller picks scroll instead of growing the dialog.
@@ -94,7 +94,7 @@ export class SendDialog {
     cx.notify();
   }
 
-  // The markdown list from send.js, the note last; a mark-only list still sends.
+  // The markdown list from compose.js, the note last; a mark-only list still sends.
   text() {
     return appendNote(composeMessage(this.root, this.project, this.items), this.input.value().trim());
   }

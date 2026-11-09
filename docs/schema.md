@@ -1,5 +1,7 @@
 # `.herdr/todos.json` — schema v1
 
+目录与分层见 [architecture.md](architecture.md)。
+
 单一真相：一个项目的**未归档**待办只存在 `todos.json` 里；归档条目存在旁边的 `archive.json`（见「归档」）。
 （**不要**在仓库里再建一份 md 副本。）
 路径 = `<git rev-parse --show-toplevel 优先，否则 cwd>/.herdr/todos.json`，
@@ -56,7 +58,7 @@ schema 仍为 `1`（读取旧文件时缺省，不补 null）。
 
 - 身份只有两种：`me`（人在终端里操作）与 `agent:<名字>`（名字限 `[a-z0-9_-]{1,32}`）；
   其它值一律当作非法 → `null`（不写）。
-- `bin/todo` 自动识别 `whoami()`：
+- `todo`（`cli/todo/`）自动识别 `whoami()`：
   - 环境变量有 `HC_TERMINAL_ID` 或 `PI_SESSION_ID` → `agent:<PI_CODING_AGENT 小写化，缺失则 agent>`；
   - 否则 → `me`；
   - 所有写入命令都可用 `--by me|agent:<名字>` 覆盖。
@@ -87,14 +89,14 @@ schema 仍为 `1`（读取旧文件时缺省，不补 null）。
 
 ## 并发与写入规则
 
-- 唯一写入口是两个消费者：pane UI 与 `bin/todo` CLI（另有 agent 直接编辑 JSON 的兜底）。
+- 唯一写入口是两个消费者：pane UI 与 `todo` CLI（另有 agent 直接编辑 JSON 的兜底）。
 - 写前 `readTextFile` 拿原文，只应用自己那一处变更，再 `writeTextFile(path, next, 原文)`（CAS）。
   失败（`expected` 不匹配）→ 重读 → rebase → 重试，最多 3 次；仍失败显示冲突条，不静默覆盖。
 - 解析失败 / `schema > 1` / 文件不可读：**禁止写盘**，只显示错误条 + 原文首行。
 - 热更新靠「读原文 + 字符串比对」，不用 `mtime`（跨机器时序不可靠）。
 - `writeTextFile` 没有 `on` 参数：**写只能在 run mod 的那台机器上做**；远程 space 目前只读。
 
-## 内部接口（`store.js` 导出，供 `ui.js` / `main.js` / CLI 用）
+## 内部接口（`src/store/` 导出，供 `src/ui/` / `src/main.js` / CLI 用）
 
 ```js
 location() -> { cwd, on }
@@ -120,7 +122,7 @@ writeDoc(root, doc, expected) -> Promise<null>   // CAS；expected 为 null 表�
 
 常量：`STATUSES = ["todo","doing","blocked","done"]`、`PRIORITIES = ["p0","p1","p2","p3"]`。
 新增字段用 `identity(value)`（非法 → null）、`runInfo(value)`（只留 8 键、空串删除、全空 → null）、
-`commentList(value)`（丢弃空 text、保持插入顺序、只留最近 50 条）归一化；`bin/todo` 有同构实现，序列化逐字节一致。
+`commentList(value)`（丢弃空 text、保持插入顺序、只留最近 50 条）归一化；`cli/todo/`（Python）有同构实现，序列化逐字节一致。
 
 ## 项目待办
 

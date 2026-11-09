@@ -8,7 +8,8 @@ DIR="$(cd "$(dirname "$0")/.." && pwd)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/node_modules/herdr" "$TMP/node_modules/gpui-kit" "$TMP/node_modules/gpui-base"
-cp "$DIR"/{main.js,send-dialog.js,send.js,ui.js,store.js} "$TMP"/
+cp "$DIR"/main.js "$TMP"/
+cp -R "$DIR"/src "$TMP"/src
 echo '{"type":"module"}' > "$TMP/package.json"
 
 cat > "$TMP/node_modules/gpui-kit/index.js" <<'EOF'
@@ -67,7 +68,7 @@ const cx = {
   timer: { after: (_ms, fn) => fn() },
   focus_handle: () => ({}), notify: () => {}, write_to_clipboard: () => {}, stop_propagation: () => {},
 };
-const { SendDialog } = await import("./send-dialog.js");
+const { SendDialog } = await import("./src/send/dialog.js");
 try {
   const d = new SendDialog();
   d.init({}, cx);
@@ -91,7 +92,7 @@ const cx = {
   focus_handle: () => ({}), notify: () => {}, write_to_clipboard: () => {}, stop_propagation: () => {},
 };
 const { default: Todos } = await import("./main.js");
-const { parseDoc } = await import("./store.js");
+const { parseDoc } = await import("./src/store/index.js");
 const now = new Date().toISOString();
 const todosDoc = { schema: 1, project: "probe", updated: now, todos: [
   { id: "t1", title: "未归档条目", note: "", status: "todo", priority: "p1", due: "2026-11-10",
