@@ -6,6 +6,7 @@ from .errors import TodoError
 from .schema import KEYS, due_state, text, valid_due
 from .query import ordered_with_refs, resolve_ref
 from .identity import identity_short
+from .i18n import t
 
 def emit_json(payload):
     print(json.dumps(payload, ensure_ascii=False, indent=2))
@@ -37,7 +38,7 @@ def describe(item, ref):
         tail.append(creator)
     finisher = identity_short(item.get("done_by"))
     if finisher:
-        tail.append(f"{finisher} 完成")
+        tail.append(t("{who} 完成", who=finisher))
     run = item.get("run") or {}
     branch, commit = text(run.get("branch")), text(run.get("commit"))
     if branch or commit:
@@ -45,7 +46,7 @@ def describe(item, ref):
     archived = text(item.get("archived_at"))
     if archived:
         who = identity_short(item.get("archived_by"))
-        tail.append("已归档 " + archived[:16].replace("T", " ") + (f" · {who}" if who else ""))
+        tail.append(t("已归档 {at}{who}", at=archived[:16].replace("T", " "), who=f" · {who}" if who else ""))
     line = "".join(bits)
     if tail:
         line += "  " + " · ".join(tail)
@@ -59,7 +60,7 @@ def resolve_many(todos, refs):
         item = resolve_ref(todos, ref)
         if item is None:
             raise TodoError(
-                f"找不到条目：{ref}（可用序号 #3、完整 id 或唯一的 id 前缀）",
+                t("找不到条目：{ref}（可用序号 #3、完整 id 或唯一的 id 前缀）", ref=ref),
                 1,
             )
         resolved.append((refmap.get(id(item), ref), item))
@@ -71,5 +72,5 @@ def parse_due_arg(value):
     if lowered in ("none", "null", "clear", "-", ""):
         return None
     if not valid_due(lowered):
-        raise TodoError(f"日期必须是 YYYY-MM-DD 或 none：{value}", 1)
+        raise TodoError(t("日期必须是 YYYY-MM-DD 或 none：{value}", value=value), 1)
     return lowered

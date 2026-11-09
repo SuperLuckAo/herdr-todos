@@ -2,9 +2,10 @@
 
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, Textarea } from "gpui-base";
-import { ICON, LABEL, SIDE, absoluteTime, accent, danger, dueLabel, dueStateOf, onAccent, priorityTone, shortWho, statusTone, tint } from "./theme.js";
+import { ICON, LABEL, SIDE, accent, danger, dueLabel, dueStateOf, onAccent, priorityTone, shortWho, statusTone, tint } from "./theme.js";
 import { button, pill } from "./primitives.js";
 import { detail } from "./detail.js";
+import { tr } from "../i18n/index.js";
 
 function groupHeader(view, group, collapsed, t, cx, first) {
   const count = group.items.length;
@@ -13,7 +14,7 @@ function groupHeader(view, group, collapsed, t, cx, first) {
     .cursor_pointer().hover((s) => s.bg(t.hover))
     .on_click((_event, cx) => view.toggleGroup(group.status, cx))
     .child(div().flex_none().w(8).h(8).rounded(4).bg(statusTone(group.status, t)))
-    .child(div().flex_none().text_size(12).font_semibold().text_color(t.muted).child(LABEL[group.status]))
+    .child(div().flex_none().text_size(12).font_semibold().text_color(t.muted).child(group.label ? tr(group.label) : tr(LABEL[group.status] || group.status)))
     .child(pill(`todos-group-count-${group.status}`, String(count), t, t.dim, t.raised))
     .child(div().flex_1())
     .child(div().flex_none().text_size(10).text_color(t.dim).child(collapsed ? "▸" : "▾"));
@@ -48,7 +49,7 @@ function tagBadges(item, tags, t) {
 
 /** The derived 阻塞 badge: same pill, red ink on a faint red wash. */
 function blockedPill(id, t) {
-  return badge(id, { icon: "blocked", label: "阻塞", tone: danger(t),
+  return badge(id, { icon: "blocked", label: tr("阻塞"), tone: danger(t),
     background: tint(danger(t), "1a") || t.selected });
 }
 
@@ -87,7 +88,6 @@ function row(view, entry, t, cx) {
   const blocked = view.isBlocked(item);
   const editable = view.canEdit(item);
   const tags = Array.isArray(item.tags) ? item.tags : [];
-  const hint = view.expanded === item.id && !editable;
   const editing = view.editing === item.id;
   const due = item.due ? dueLabel(String(item.due), state) : "";
   // The date has to win the first glance: today in accent, late (or blocked)
@@ -100,9 +100,7 @@ function row(view, entry, t, cx) {
   // centre lines are equal by construction, not by tuning.
   const statusBadges = h_flex().id(`todo-badges-${item.id}`).flex_none().h(16).gap(4).items_center()
     .when(Boolean(view.pending[item.id]), (el) => el.child(badge(`todo-pending-${item.id}`,
-      { label: "待确认", tone: accent(t), background: t.selected })))
-    .when(Boolean(item.archived_at), (el) => el.child(badge(`todo-archived-${item.id}`,
-      { label: `归档 ${absoluteTime(item.archived_at).slice(5)}`, tone: t.dim, background: t.hover })))
+      { label: tr("待确认"), tone: accent(t), background: t.selected })))
     .when(blocked, (el) => el.child(blockedPill(`todo-blocked-pill-${item.id}`, t)))
     .when(Boolean(finisher), (el) => el.child(finisher));
   // [priority][due][tags …][spacer-or-tags][badges]: the tags are the flexible
@@ -146,9 +144,7 @@ function row(view, entry, t, cx) {
           .child(`#${entry.number}`))
         .child(div().id(`todo-title-${item.id}`).flex_1().min_w(0).truncate().text_size(13)
           .when(item.status === "done", (el) => el.text_color(t.muted))
-          .child(item.title))
-        .when(hint, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim)
-          .child("只读（改动请用评论）"))))
+          .child(item.title)))
       .when(!metaEmpty, (el) => el.child(meta)))
     // Status badges sit directly in the row flex, so `items_center` puts them on
     // the card's centre line — the same axis as the checkbox and the pencil slot.
@@ -159,7 +155,7 @@ function row(view, entry, t, cx) {
       ? div().id(`todo-restore-${item.id}`).flex_none().h(20).px(6).flex().items_center().justify_center()
         .rounded(5).text_size(11).text_color(accent(t)).cursor_pointer().hover((s) => s.bg(t.hover))
         .on_click((_event, cx) => { cx.stop_propagation(); view.restoreOne(item.id, cx); })
-        .child("恢复")
+        .child(tr("恢复"))
       : editable
         ? div().id(`todo-edit-${item.id}`).flex_none().w(16).h(16).flex().items_center().justify_center()
           .text_color(editing ? accent(t) : t.dim).cursor_pointer().hover((s) => s.text_color(accent(t)))
@@ -170,27 +166,50 @@ function row(view, entry, t, cx) {
 
 export function list(view, t, cx) {
   const groups = view.groups();
-  const rows = [];
-  let shown = 0;
-  let first = true;
-  for (const group of groups) {
-    const collapsed = view.isCollapsed(group.status);
-    rows.push(groupHeader(view, group, collapsed, t, cx, first));
-    first = false;
-    if (collapsed) continue;
-    for (const entry of group.items) {
-      shown += 1;
+  const total = groups.reduce((sum, group) => sum + group.items.length, 0);
+  if (!total) {
+    return v_flex().id("todos-list").flex_1().min_h(0).px(SIDE - 4).pt(2)
+      .child(div().px(12).py(16).text_size(12).text_color(t.muted)
+        .child(view.isArchiveView() ? tr("还没有归档的待办") : view.query.trim() ? tr("没有匹配的待办") : tr("过滤后没有待办")));
+  }
+  // One section open at a time; the others stay folded and pinned to the
+  // bottom, so the open section takes the height it is given and the folded
+  // buttons always sit just above 新建待办.
+  // Accordion in fixed order: the open section grows in place, so sections
+  // above it stay put and sections below it are pushed to the bottom. "" opens
+  // the first non-empty one; "-" folds everything.
+  const open = view.openGroup === "-" ? null
+    : view.openGroup
+      ? (groups.find((group) => group.status === view.openGroup) || null)
+      : (groups.find((group) => group.items.length) || null);
+  const blocks = groups.map((group) => {
+    if (group !== open) {
+      return v_flex().id(`todos-fold-${group.status}`).flex_none()
+        .child(groupHeader(view, group, true, t, cx, true));
+    }
+    const rows = [];
+    const limit = view.revealCount(group.status);
+    const visible = group.items.length > limit ? group.items.slice(0, limit) : group.items;
+    for (const entry of visible) {
       rows.push(row(view, entry, t, cx));
       if (view.expanded === entry.item.id) rows.push(detail(view, entry.item, t, cx));
     }
-  }
-  // No per-group empty hint: an empty 已完成 group keeps its header and stays quiet.
-  if (!shown && !rows.length) {
-    rows.push(div().px(12).py(16).text_size(12).text_color(t.muted)
-      .child(view.isArchiveView() ? "还没有归档的待办" : view.query.trim() ? "没有匹配的待办" : "过滤后没有待办"));
-  }
-  return v_flex().id("todos-list").flex_1().min_h(0).overflow_y_scroll().px(SIDE - 4).pt(2).pb(8).gap(6)
-    .children(rows);
+    if (group.items.length > limit) rows.push(moreRow(view, group, limit, t, cx));
+    return v_flex().id(`todos-open-${group.status}`).flex_1().min_h(0).gap(6)
+      .child(groupHeader(view, group, false, t, cx, true))
+      .child(v_flex().id("todos-open-rows").flex_1().min_h(0).overflow_y_scroll().gap(6)
+        .children(rows));
+  });
+  return v_flex().id("todos-list").flex_1().min_h(0).px(SIDE - 4).pt(2).pb(2).gap(6)
+    .children(blocks);
+}
+
+/** "显示更多": one more batch of this group's rows, rendered in place. */
+function moreRow(view, group, limit, t, cx) {
+  return h_flex().id(`todos-more-${group.status}`).flex_none().h(32).mx(10).items_center().justify_center()
+    .rounded(8).text_size(11).text_color(accent(t)).cursor_pointer().hover((s) => s.bg(t.hover))
+    .on_click((_event, ecx) => view.revealMore(group.status, ecx))
+    .child(tr("显示更多（还有 {n} 条）", { n: group.items.length - limit }));
 }
 
 /** The list footer: an outline button that opens the create view. */
@@ -202,7 +221,7 @@ export function newButton(view, t, cx) {
       .cursor_pointer().hover((s) => s.bg(tint(accent(t), "1a") || t.raised))
       .on_click((_event, cx) => view.startCreate(cx))
       .child(ICON("creator").size(14).flex_none())
-      .child("新建待办"));
+      .child(tr("新建待办")));
 }
 
 export function selectionBar(view, t, cx) {
@@ -212,26 +231,29 @@ export function selectionBar(view, t, cx) {
   return v_flex().id("todos-selection").flex_none().px(SIDE).pt(10).pb(12).gap(10)
     .bg(t.raised).border_t(1).border_color(t.border)
     .child(h_flex().flex_none().h(22).gap(8).items_center()
-      .child(div().flex_none().text_size(13).font_medium().text_color(t.foreground).child(`已选 ${count} 项`))
+      .child(div().flex_none().text_size(13).font_medium().text_color(t.foreground).child(tr("已选 {n} 项", { n: count })))
       .child(div().flex_1())
       .child(div().id("todos-bulk-clear").flex_none().h(22).px(8).flex().items_center().rounded(6)
         .text_size(11).text_color(t.muted).cursor_pointer().hover((s) => s.text_color(t.foreground))
-        .on_click((_event, cx) => view.clearSelection(cx)).child("清除选择")))
+        .on_click((_event, cx) => view.clearSelection(cx)).child(tr("清除选择"))))
     .child(h_flex().flex_none().gap(8).items_center()
       // 已归档 is read-only: the only action there is 恢复.
-      .when(view.isArchiveView(), (el) => el.child(button("todos-bulk-restore", "恢复为待办", t,
+      .when(view.isArchiveView(), (el) => el.child(button("todos-bulk-restore", tr("恢复为待办"), t,
         (_event, cx) => view.restoreSelected(cx), { primary: true, h: 32, px: 14, size: 12 })))
-      .when(!view.isArchiveView(), (el) => el.child(button("todos-send", "发送给 Agent", t, (_event, cx) => view.openSend(cx), { primary: true, h: 32, px: 14, size: 12 })))
+      // Sending works in 历史 too: an archived entry is read-only, but it can still
+      // be handed to an agent as context.
+      .child(button("todos-send", tr("发送给 Agent"), t, (_event, cx) => view.openSend(cx), { primary: !view.isArchiveView(), h: 32, px: 14, size: 12 }))
       .child(div().flex_1())
       // Any picked done item can go back to doing; unfinished ones can be finished.
-      .when(!view.isArchiveView() && view.selectedHas("done"), (el) => el.child(button("todos-bulk-reopen", "重新打开", t,
+      .when(!view.isArchiveView() && view.selectedHas("done"), (el) => el.child(button("todos-bulk-reopen", tr("重新打开"), t,
         (_event, cx) => view.reopenSelected(cx), { h: 32, px: 12, size: 12 })))
-      .when(!view.isArchiveView() && !view.selectedHas("done") && view.canBulk("doing"), (el) => el.child(button("todos-bulk-doing", "进行中", t,
+      .when(!view.isArchiveView() && !view.selectedHas("done") && view.canBulk("doing"), (el) => el.child(button("todos-bulk-doing", tr("进行中"), t,
         (_event, cx) => view.bulk("doing", cx), { h: 32, px: 12, size: 12 })))
-      .when(!view.isArchiveView() && view.selectedItems().some((item) => item.status !== "done"), (el) => el.child(button("todos-bulk-done", "置为完成", t,
+      .when(!view.isArchiveView() && view.selectedItems().some((item) => item.status !== "done"), (el) => el.child(button("todos-bulk-done", tr("置为完成"), t,
         (_event, cx) => view.bulk("done", cx), { h: 32, px: 12, size: 12 })))
-      .when(!view.isArchiveView(), (el) => el.child(button("todos-bulk-archive", "归档", t,
+      .when(!view.isArchiveView(), (el) => el.child(button("todos-bulk-archive", tr("归档"), t,
         (_event, cx) => view.archiveSelected(cx), { h: 32, px: 12, size: 12 })))
-      .when(!view.isArchiveView(), (el) => el.child(button("todos-bulk-delete", confirming ? "确认删除" : "删除", t,
-        (_event, cx) => (confirming ? view.bulkRemove(cx) : view.askDeleteSelected(cx)), { danger: true, h: 32, px: 12, size: 12 }))));
+      // Deletion works in 历史 too: it removes the entry from archive.json.
+      .child(button("todos-bulk-delete", confirming ? tr("确认删除") : tr("删除"), t,
+        (_event, cx) => (confirming ? view.bulkRemove(cx) : view.askDeleteSelected(cx)), { danger: true, h: 32, px: 12, size: 12 })));
 }

@@ -3,15 +3,18 @@
 import os
 import sys
 
+from .i18n import t
+
 README_TEMPLATE = """# .herdr/ — 项目待办
 
 单一真相是 `todos.json`（schema v1），归档在旁边的 `archive.json`。**不要**在仓库里再建一份 md 副本。
 
 ## 项目待办
 - 待办在 `.herdr/todos.json`（单一真相，勿新建 md 副本）。
-- 归档在 `.herdr/archive.json`：不在列表读取路径上，只在「已归档」里看；归档项只读，可恢复为待办。
+- 归档在 `.herdr/archive.json`：不在列表读取路径上，只在「已归档」里看；归档项字段只读，但可发送给 agent、可从归档删除、可恢复为待办。
 - 读：`todo list --json`；改状态：`todo start|done|block <序号|id>`；新增：`todo add "..."`。
 - 归档 / 恢复：`todo archive <序号|id>...` / `todo restore <序号|id>...` / `todo archived`。
+- 临时任务（从未进待办）：完成后先问用户是否归档；确认后 `todo archive-add "标题" --note "一句话" --by agent:<名字>`。
 - 没有该文件时执行 `todo init`；手改 JSON 时只改 `todos[]` 里自己的条目。
 - 状态只有 todo/doing/blocked/done；`due` 是 `YYYY-MM-DD` 或省略。
 - 完成后必须把对应条目 `status` 改为 done，并更新该条的 `updated`。
@@ -86,11 +89,47 @@ def write_gitignore(todo_file, sync):
             stream.write(body)
         return target
     except OSError as error:
-        print(f"提示：.gitignore 写入失败（{error}）", file=sys.stderr)
+        print(t("提示：.gitignore 写入失败（{error}）", error=error), file=sys.stderr)
         return None
 
-def protocol_snippet():
-    """The `## 项目待办` block of README_TEMPLATE: what a project's AGENTS.md gets."""
-    at = README_TEMPLATE.find("## 项目待办")
-    end = README_TEMPLATE.find("## 字段（schema v1）")
-    return README_TEMPLATE[at:end].rstrip() + "\n" if at >= 0 and end > at else ""
+EN_TEMPLATE = """# .herdr/ — Project todos
+
+The single source of truth is `todos.json` (schema v1); the archive sits next to it in `archive.json`.
+Do **not** keep a second markdown copy in the repository.
+
+## Project todos
+- Todos live in `.herdr/todos.json` (single source; never create a markdown copy).
+- The archive lives in `.herdr/archive.json`: it is not on the list read path and only shows in the Archive view; archived items are read-only and can be restored.
+- Read: `todo list --json`; change status: `todo start|done|block <n|id>`; add: `todo add "..."`.
+- Archive / restore: `todo archive <n|id>...` / `todo restore <n|id>...` / `todo archived`.
+- Ad-hoc task (never in the backlog): ask the user first; once confirmed run `todo archive-add "title" --note "one line" --by agent:<name>`.
+- When the file is missing run `todo init`; when editing by hand touch only your own entry under `todos[]`.
+- The only statuses are todo/doing/blocked/done; `due` is `YYYY-MM-DD` or omitted.
+- When it is done you must set `status` to done and refresh that entry's `updated`.
+- Finish with `todo done <n>` (it collects branch/commit/session; never hand-write `run`).
+- Add context with `todo comment <n> "..."` (append-only; it never touches title or note).
+
+## Fields (schema v1)
+
+The field list is identical to the Chinese template and to `docs/en/schema.md`; keep that table as the reference.
+
+## CLI
+
+Run `todo --help` (`TODO_LANG=en` for English output); every command accepts `--json`.
+"""
+
+def protocol_snippet(lang="zh"):
+    """The protocol block of the matching README template: what AGENTS.md gets."""
+    template, heading, end_heading = (
+        (EN_TEMPLATE, "## Project todos", "## Fields (schema v1)")
+        if lang == "en"
+        else (README_TEMPLATE, "## 项目待办", "## 字段（schema v1）")
+    )
+    at = template.find(heading)
+    end = template.find(end_heading)
+    return template[at:end].rstrip() + "\n" if at >= 0 and end > at else ""
+
+
+def readme_template(lang="zh"):
+    """The `.herdr/README.md` scaffold written by `todo init`."""
+    return EN_TEMPLATE if lang == "en" else README_TEMPLATE

@@ -13,6 +13,10 @@ export const RUN_KEYS = ["agent", "address", "session", "model", "provider", "co
 
 export const COMMENT_LIMIT = 50;
 
+// Done items older than this many days are swept into `archive.json`, so
+// `todos.json` stays the size of the work that is still open.
+export const KEEP_DONE_DAYS = 7;
+
 export const text = (value, fallback = "") => (typeof value === "string" ? value : fallback);
 
 export const isObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);

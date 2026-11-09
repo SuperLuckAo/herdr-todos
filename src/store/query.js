@@ -1,6 +1,6 @@
 // 查询：分组、排序（优先级 → 截止 → 更新时间）、编号、引用解析、到期状态。
 
-import { PRIORITIES, dayNumber, isObject, today } from "./schema.js";
+import { KEEP_DONE_DAYS, PRIORITIES, dayNumber, isObject, today } from "./schema.js";
 
 function sortKey(item, reference) {
   const day = dayNumber(item.due);
@@ -43,6 +43,18 @@ export function isBlocked(item, reference) {
   const day = dayNumber(item.due);
   const ref = dayNumber(reference) ?? dayNumber(today());
   return day !== null && ref !== null && day < ref;
+}
+
+/** Ids of done items older than `days`: the sweep moves them to the archive. */
+export function staleDoneIds(todos, nowMs = Date.now(), days = KEEP_DONE_DAYS) {
+  const cutoff = nowMs - days * 86400000;
+  return (Array.isArray(todos) ? todos : [])
+    .filter((item) => isObject(item) && item.status === "done" && typeof item.done_at === "string")
+    .filter((item) => {
+      const ms = Date.parse(item.done_at);
+      return Number.isFinite(ms) && ms < cutoff;
+    })
+    .map((item) => item.id);
 }
 
 /** `[{ status, items }]` in group order, each group: overdue, due, priority, newest. */

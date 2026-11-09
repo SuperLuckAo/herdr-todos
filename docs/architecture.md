@@ -31,7 +31,8 @@ src/
     prefs.js                 localStorage 里 `todos.` 前缀的偏好
     compose.js               消息拼装 + 经 `hc send` / startAgent 投递
     dialog.js                发送对话框（overlay）
-assets/                      todo.svg + icons/
+todo.svg                     面板图标（公开路径：也被 tabs 克隆引用，勿移入 assets/）
+assets/                      icons/（Lucide 24×24，currentColor）
 bin/todo                     CLI 启动器：realpath → cli.todo.cli.main
 cli/todo/                    CLI 实现（Python 3 stdlib，与 src/store 同构）
   errors/schema/doc/query/paths/identity/io/render/templates/commands/cli
@@ -70,7 +71,7 @@ CLI 侧同样的语义，用 `fcntl.flock(<file>.lock)` 串行化，再 `os.repl
 | 命令 | 守什么 |
 |---|---|
 | `herdr-app check .` | mod 能被真实加载器加载并渲染 |
-| `scripts/check-render` | 用 stub 的 herdr/gpui 跑：发送对话框 + 展开详情 + 归档视图/多选条 |
-| `scripts/check-cli` | CLI 全链路：init/add/comment/archive/archived/restore + 字段形状 |
+| `scripts/check-render` | 用 stub 的 herdr/gpui 跑：发送对话框 + 展开详情 + 历史视图/多选条 |
+| `scripts/check-cli` | CLI 全链路：init/add/comment/archive/archived/restore/gc + 字段形状 |
 | `scripts/check-parity` | 面板数据层与 CLI 序列化逐字节一致（唯一硬保证「两个写者不会互相改乱」） |
 | `npm test` | 数据层语义单测（归一化、排序、编号、归档副本） |

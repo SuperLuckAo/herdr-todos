@@ -28,7 +28,7 @@ def whoami(override=None):
     if override is not None:
         value = identity(override)
         if value is None:
-            raise TodoError("--by 只能是 me 或 agent:<名字>（名字限 [a-z0-9_-]{1,32}）", 1)
+            raise TodoError(t("--by 只能是 me 或 agent:<名字>（名字限 [a-z0-9_-]{1,32}）"), 1)
         return value
     if any(os.environ.get(marker) for marker in AGENT_MARKERS):
         return f"agent:{agent_name()}"

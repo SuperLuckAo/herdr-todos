@@ -26,6 +26,10 @@ RUN_KEYS = ["agent", "address", "session", "model", "provider", "cost", "branch"
 
 COMMENT_LIMIT = 50
 
+# Done items older than this many days are swept into `archive.json`, so
+# `todos.json` stays the size of the work that is still open.
+KEEP_DONE_DAYS = 7
+
 NUMBERED_RE = re.compile(r"^#?(\d+)$")
 
 SENT_LIMIT = 5

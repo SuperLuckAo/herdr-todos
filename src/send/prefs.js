@@ -1,23 +1,3 @@
-// 面板偏好：localStorage 里 `todos.` 前缀下的小键值，坏值一律回落默认。
+// 发送弹窗也用面板的偏好（已上移到 src/prefs.js）；这里保留原路径，避免改动调用点。
 
-export const text = (value, fallback = "") => (typeof value === "string" ? value : fallback);
-
-/** Everything the mod remembers between restarts lives under this prefix. */
-export const PREFIX = "todos.";
-
-export function pref(key, fallback) {
-  try {
-    const stored = localStorage.getItem(PREFIX + key);
-    return stored === null ? fallback : JSON.parse(stored);
-  } catch {
-    return fallback;
-  }
-}
-
-export function setPref(key, value) {
-  try {
-    localStorage.setItem(PREFIX + key, JSON.stringify(value));
-  } catch {
-    // A full or disabled store must not break the pane.
-  }
-}
+export * from "../prefs.js";

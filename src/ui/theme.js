@@ -4,8 +4,9 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, Textarea } from "gpui-base";
 import { MOD_PREFIX } from "../paths.js";
+import { tr } from "../i18n/index.js";
 
-export const LABEL = { todo: "待办", doing: "进行中", blocked: "阻塞", done: "完成", archived: "已归档" };
+export const LABEL = { todo: "待办", doing: "进行中", blocked: "阻塞", done: "完成", today: "今天", yesterday: "昨天", week: "本周", earlier: "更早" };
 
 // Every mark is an official Lucide outline (ISC, https://lucide.dev) copied into
 // `icons/` as a 24×24 `currentColor` stroke; no font glyphs are used as icons.
@@ -13,8 +14,9 @@ export const ICON = (name) => svg(`${MOD_PREFIX}assets/icons/${name}.svg`);
 
 export const PRIORITY_CHOICES = ["p0", "p1", "p2", "p3"];
 
-// Filter menus: `[value, label]`, `all` first everywhere.
-export const STATUS_OPTIONS = [["all", "全部"], ["todo", "待办"], ["doing", "进行中"], ["blocked", "阻塞"], ["done", "完成"], ["archived", "已归档"]];
+// Filter menus: `[value, label]`, `all` first everywhere. 历史 (archive) is a
+// separate view opened from the header, so it is not a status value.
+export const STATUS_OPTIONS = [["all", "全部"], ["todo", "待办"], ["doing", "进行中"], ["blocked", "阻塞"], ["done", "完成"]];
 
 export const PRIORITY_OPTIONS = [["all", "全部"], ["p0", "P0"], ["p1", "P1"], ["p2", "P2"], ["p3", "P3"]];
 
@@ -41,20 +43,21 @@ export const statusTone = (status, t) =>
   status === "done" ? t.done || t.muted
     : status === "doing" ? accent(t)
       : status === "blocked" ? t.blocked || danger(t)
-        : status === "archived" ? t.dim
-          : t.muted;
+        : status === "today" ? accent(t)
+          : status === "earlier" ? t.dim
+            : t.muted;
 
 export const priorityTone = (priority, t) =>
   priority === "p0" ? danger(t) : priority === "p1" ? accent(t) : priority === "p2" ? t.muted : t.dim;
 
 export const dueLabel = (due, state) =>
-  state === "overdue" ? `逾期 ${due.slice(5)}` : state === "today" ? "今天" : due.slice(5);
+  state === "overdue" ? tr("逾期 {date}", { date: due.slice(5) }) : state === "today" ? tr("今天") : due.slice(5);
 
 // `created_by` / `done_by` as a short name: "me" → 我, "agent:pi" → pi.
 export const shortWho = (who) => {
   const value = typeof who === "string" ? who : "";
   if (!value) return "";
-  return value.startsWith("agent:") ? value.slice(6) : value === "me" ? "我" : value;
+  return value.startsWith("agent:") ? value.slice(6) : value === "me" ? tr("我") : value;
 };
 
 export const relTime = (at) => {
@@ -62,12 +65,12 @@ export const relTime = (at) => {
   if (!Number.isFinite(ms)) return "";
   const diff = Math.max(0, Date.now() - ms);
   const minutes = Math.floor(diff / 60000);
-  if (minutes < 1) return "刚刚";
-  if (minutes < 60) return `${minutes} 分钟前`;
+  if (minutes < 1) return tr("刚刚");
+  if (minutes < 60) return tr("{n} 分钟前", { n: minutes });
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours} 小时前`;
+  if (hours < 24) return tr("{n} 小时前", { n: hours });
   const days = Math.floor(hours / 24);
-  return days < 30 ? `${days} 天前` : String(at).slice(0, 10);
+  return days < 30 ? tr("{n} 天前", { n: days }) : String(at).slice(0, 10);
 };
 
 export function absoluteTime(iso) {

@@ -58,8 +58,8 @@ def require_path(cwd=None):
     path = find_todo_path(cwd or os.getcwd())
     if path is None:
         raise TodoError(
-            "找不到待办文件（已从当前目录向上查找，并尝试 git 顶层）\n"
-            "先执行：todo init",
+            t("找不到待办文件（已从当前目录向上查找，并尝试 git 顶层）\n"
+              "先执行：todo init"),
             1,
         )
     return path

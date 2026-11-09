@@ -6,18 +6,29 @@ Herdr 的**待办面板**（mod）+ **`todo` CLI**：每个项目一份 `.herdr/
 - 面板：`⌘⇧T` 打开 Todos；工具栏过滤/搜索、多选批量、内联编辑、评论、
   发送给 agent、确认 agent 声称完成的条目。
 - CLI：`todo`（Python 3，仅标准库），与面板的数据层逐字节一致。
-- 归档：不是删除。条目搬进 `archive.json`，记归档人与时间，只读，可一键恢复为待办。
+- 归档：不是删除。条目搬进 `archive.json`，记归档人与时间，只读，可一键恢复为待办；头部的「历史」按钮按时间分组查看。
+- 自动归档：完成超过 7 天的条目由面板静默移入历史（CLI 用 `todo gc`），`todos.json` 只跟未完成的工作一起增长。
+- 临时任务归档：一次性的 BUG 修改等从未进待办的活，可用 `todo archive-add "标题"` 直接写进历史；agent 会按协议先问你要不要归档。
+- 双语：面板与 CLI 都支持中文/English（面板：齿轮 → 语言；CLI：`TODO_LANG=en` 或 `--lang en`）。
+
+English: [README.en.md](README.en.md) · [docs/en/](docs/en/)。
 
 ## 安装
 
 ```bash
 git clone <repo> herdr-todos && cd herdr-todos
 
-# 开发模式（默认）：把本仓库软链成 Herdr 的 mod，改代码即热重载
+# 默认：复制一份真实目录（Herdr 不跟随软链加载 svg 资源，图标会全空白）
 ./scripts/install.sh --cli
 
-# 装一份快照（给别人/别的机器），可选改名
-./scripts/install.sh --copy --name todos --cli
+# 改代码后重新跑一次，把新代码复制进去
+./scripts/install.sh --force
+
+# 仅为了热重载用软链（当前 Herdr 版本下 svg 图标不显示）
+./scripts/install.sh --link --cli
+
+# 改名安装（会改写代码里的 mods/todos/ 资源前缀）
+./scripts/install.sh --name todos2 --cli
 ```
 
 `scripts/install.sh` 只动 `~/.config/herdr-app/mods/<name>` 和（可选）`~/.local/bin/todo`，
@@ -48,8 +59,10 @@ todo due <序号|id> <YYYY-MM-DD|none>
 todo note <序号|id> [文本]
 todo comment <序号|id> "文本" [--by me|agent:x]
 todo archive <序号|id>...                    # 归档：移到 .herdr/archive.json
+todo archive-add "标题" [--note 文本] [--by agent:x]   # 临时任务（从未进待办）直接写进归档
 todo restore <序号|id>...                    # 恢复为 todo
 todo archived [--json]                       # 列出已归档（新归档在前）
+todo gc [--days N]                           # 把完成超过 N 天（默认 7）的条目归档
 todo rm <序号|id>...
 todo send <序号|id>... [--to <agent>]
 todo agents [--write]                        # 打印 / 追加 AGENTS.md 协议片段
@@ -61,12 +74,14 @@ todo agents [--write]                        # 打印 / 追加 AGENTS.md 协议�
 ## 归档是怎么存的
 
 - `todos.json` 只放**未归档**条目：面板每 5 秒重读的就是它，历史再长也不拖慢列表。
+- **自动归档**：完成超过 7 天（`KEEP_DONE_DAYS`）的条目，面板在文档变更时静默移入历史；CLI 用 `todo gc [--days N]`。工作集因此保持恒定。
 - `archive.json` 形状完全相同（`schema: 1`），每个条目多
-  `archived_at` / `archived_by` / `archived_from`；只在打开「已归档」视图或执行
-  `todo archived / archive / restore` 时读取。
+  `archived_at` / `archived_by` / `archived_from`；只在打开头部「历史」视图或执行
+  `todo archived / archive / restore / gc` 时读取。
+- 历史视图按 `archived_at` 分桶（今天 / 昨天 / 本周 / 更早），行与详情复用完成项 UI，只读，唯一操作是恢复。
 - 写入顺序：先原子写归档、再原子写列表；两边各自 CAS / flock。中途失败最坏是多一份副本，
   按 id 去重，重试幂等，不会丢条目。
-- 归档项只读：不能改状态/备注/优先级，不能删，也不能发送；唯一操作是恢复。
+- 归档项只读：不能改状态/备注/优先级；但可以「发送给 Agent」当上下文，也可以从归档里删除（删的是 archive.json 的条目），恢复为待办用 `restore`。
 - 恢复：`status` 回到 `todo`，清空 `done_at` / `done_by` / `doing_by` 与归档字段，
   保留 id、创建时间、评论、run 历史。
 - 归档条目的 `#n` 按归档文件自身的创建顺序编号（和列表各自的编号空间，互不影响）。
@@ -92,11 +107,13 @@ src/
   store/          数据层：schema、doc（归一化/序列化）、paths、query、archive、io
   ui/             渲染层（无 IO）：theme、primitives、chrome、filters、list、detail、shell
   send/           发送：prefs（偏好）、compose（消息拼装）、dialog（overlay）
-assets/           todo.svg + icons/（Lucide 24×24，currentColor）
+todo.svg          面板图标（公开路径：tabs 克隆也引用 `mods/todos/todo.svg`，勿移走）
+assets/icons/     Lucide 24×24，currentColor
 bin/todo          CLI 启动器（Python 3，仅标准库）
 cli/todo/         CLI 实现：schema、doc、query、paths、identity、io、render、templates、commands、cli
 docs/             schema.md（字段/并发/归档）、protocol.md（AGENTS 片段）、architecture.md
 scripts/          install.sh、uninstall.sh、check-render、check-cli、check-parity、check-wiring.sh
+docs/en/          English mirrors of schema.md / protocol.md / architecture.md
 tests/            fixture.json（两套实现的字节基准）+ store.test.mjs（数据层单测）
 ```
 

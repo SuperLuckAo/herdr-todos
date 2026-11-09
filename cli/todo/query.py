@@ -1,8 +1,9 @@
 """查询：排序比较器、分组、编号引用、引用解析。"""
 
+from datetime import datetime, timezone
 from functools import cmp_to_key
 
-from .schema import NUMBERED_RE, PRIORITIES, STATUSES, day_number, is_object, today
+from .schema import KEEP_DONE_DAYS, NUMBERED_RE, PRIORITIES, STATUSES, day_number, is_object, today
 
 def _sort_key(item, reference):
     day = day_number(item.get("due"))
@@ -50,6 +51,27 @@ def ordered_with_refs(todos):
     for _status, items in group_and_sort(todos):
         for item in items:
             out.append((refs.get(item.get("id"), "#?"), item))
+    return out
+
+def stale_done_ids(todos, now=None, days=KEEP_DONE_DAYS):
+    """Ids of done items whose `done_at` is older than `days`."""
+    reference = now or datetime.now(timezone.utc)
+    cutoff = reference.timestamp() - days * 86400
+    out = []
+    for item in todos or []:
+        if not is_object(item) or item.get("status") != "done":
+            continue
+        stamp = item.get("done_at")
+        if not isinstance(stamp, str):
+            continue
+        try:
+            at = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=timezone.utc)
+        if at.timestamp() < cutoff:
+            out.append(item.get("id"))
     return out
 
 def resolve_ref(todos, ref):

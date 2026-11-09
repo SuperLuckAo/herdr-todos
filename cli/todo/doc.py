@@ -60,12 +60,12 @@ def parse_doc(source):
     try:
         parsed = json.loads(source)
     except json.JSONDecodeError as error:
-        raise TodoError(f"JSON 非法：{error}", 2)
+        raise TodoError(t("JSON 非法：{error}", error=error), 2)
     if not is_object(parsed):
-        raise TodoError("顶层不是 JSON 对象", 2)
+        raise TodoError(t("顶层不是 JSON 对象"), 2)
     if parsed.get("schema") != 1:
-        found = "缺失" if "schema" not in parsed else str(parsed.get("schema"))
-        raise TodoError(f"schema 为 {found}，本 CLI 只认 schema 1（拒绝写回）", 2)
+        found = t("缺失") if "schema" not in parsed else str(parsed.get("schema"))
+        raise TodoError(t("schema 为 {found}，本 CLI 只认 schema 1（拒绝写回）", found=found), 2)
     return normalize(parsed)
 
 def _pick(item, keys=None):

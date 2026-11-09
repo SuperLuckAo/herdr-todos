@@ -49,4 +49,58 @@ assert item["done_at"] is None and "done_by" not in item, item
 print("PASS 恢复：回到待办、归档标记清空、评论保留")
 PY
 
+# gc：完成超过 N 天的条目移到归档（面板的自动清理走同一条路径）。
+"$CLI" done '#2' >/dev/null
+python3 - "$TMP" <<'PY'
+import json, sys
+path = f"{sys.argv[1]}/.herdr/todos.json"
+doc = json.load(open(path))
+for item in doc["todos"]:
+    if item["status"] == "done":
+        item["done_at"] = "2020-01-01T00:00:00.000Z"
+open(path, "w").write(json.dumps(doc, ensure_ascii=False))
+PY
+"$CLI" gc --days 7 >/dev/null
+python3 - "$TMP" <<'PY'
+import json, sys
+root = sys.argv[1]
+todos = json.load(open(f"{root}/.herdr/todos.json"))
+arch = json.load(open(f"{root}/.herdr/archive.json"))
+assert not any(i["status"] == "done" for i in todos["todos"]), todos
+assert any(i["status"] == "done" for i in arch["todos"]), arch
+print("PASS gc：超期完成项已归档")
+PY
+
+# archive-add：临时任务（从未进待办）直接进归档，todos.json 一个字节都不该动。
+before="$(cat .herdr/todos.json)"
+"$CLI" archive-add "临时修复 X" --note "一句话说明" --tag hotfix --by agent:pi >/dev/null
+python3 - "$TMP" "$before" <<'PY'
+import json, sys
+root = sys.argv[1]
+after = open(f"{root}/.herdr/todos.json", encoding="utf-8").read()
+assert json.loads(after) == json.loads(sys.argv[2]), "archive-add 不应改动 todos.json"
+arch = json.load(open(f"{root}/.herdr/archive.json"))
+item = next(i for i in arch["todos"] if i["title"] == "临时修复 X")
+assert item["status"] == "done", item
+assert item["archived_from"] == "done" and item["archived_by"] == "agent:pi" and item["archived_at"], item
+assert item["done_by"] == "agent:pi" and item["done_at"], item
+assert item["note"] == "一句话说明" and item["tags"] == ["hotfix"], item
+keys = list(item.keys())
+expect = ["id", "title", "note", "status", "priority", "due", "tags", "owner",
+          "created", "updated", "done_at", "sent", "archived_at", "archived_by", "archived_from"]
+assert keys[:len(expect)] == expect, f"archive-add 字段顺序不对：{keys}"
+print("PASS archive-add：临时任务直接归档、todos.json 未动")
+PY
+if "$CLI" archive-add "临时修复 X" --by agent:pi >/dev/null 2>&1; then
+  echo "FAIL archive-add：同名重复应被拒绝"; exit 1
+fi
+"$CLI" archive-add "临时修复 X" --by agent:pi --force >/dev/null
+python3 - "$TMP" <<'PY'
+import json, sys
+arch = json.load(open(f"{sys.argv[1]}/.herdr/archive.json"))
+assert sum(1 for i in arch["todos"] if i["title"] == "临时修复 X") == 2, arch["todos"]
+print("PASS archive-add：--force 允许同名再存一条")
+PY
+
+
 echo "check-cli ok"

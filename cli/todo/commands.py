@@ -5,19 +5,21 @@ import subprocess
 import sys
 
 from .errors import TodoError
-from .schema import ARCHIVE_KEYS, COMMENT_LIMIT, PRIORITIES, SENT_LIMIT, STATUSES, due_state, is_object, new_id, now_iso, text
+from .schema import ARCHIVE_KEYS, COMMENT_LIMIT, KEEP_DONE_DAYS, PRIORITIES, SENT_LIMIT, STATUSES, due_state, is_object, new_id, now_iso, text
 from .doc import canonical
-from .query import numbered_refs, ordered_with_refs
+from .query import numbered_refs, ordered_with_refs, stale_done_ids
 from .paths import archive_path, find_todo_path, require_path
 from .identity import collect_run, whoami
+from .i18n import t
 from .io import locked, locked_many, mutate, read_doc, write_doc
 from .render import describe, emit_json, item_json, parse_due_arg, resolve_many
-from .templates import README_TEMPLATE, protocol_snippet, write_gitignore
+from . import i18n as _i18n
+from .templates import protocol_snippet, readme_template, write_gitignore
 
 def cmd_agents(args):
-    snippet = protocol_snippet()
+    snippet = protocol_snippet(_i18n.LANG)
     if not snippet:
-        raise TodoError("协议片段缺失（README 模板里找不到「## 项目待办」）", 2)
+        raise TodoError(t("协议片段缺失（README 模板里找不到「## 项目待办」）"), 2)
     if not args.write:
         sys.stdout.write(snippet)
         return 0
@@ -30,17 +32,17 @@ def cmd_agents(args):
             with open(target, "r", encoding="utf-8") as stream:
                 existing = stream.read()
         except OSError as error:
-            raise TodoError(f"读取失败：{error}", 2)
+            raise TodoError(t("读取失败：{error}", error=error), 2)
     if "## 项目待办" in existing:
-        print(f"{target} 已有「## 项目待办」段，未改动")
+        print(t("{target} 已有「## 项目待办」段，未改动", target=target))
         return 0
     body = (existing.rstrip() + "\n\n" if existing.strip() else "") + snippet
     try:
         with open(target, "w", encoding="utf-8") as stream:
             stream.write(body)
     except OSError as error:
-        raise TodoError(f"写入失败：{error}", 2)
-    print(f"已追加协议片段：{target}")
+        raise TodoError(t("写入失败：{error}", error=error), 2)
+    print(t("已追加协议片段：{target}", target=target))
     return 0
 
 def cmd_init(args):
@@ -59,16 +61,17 @@ def cmd_init(args):
         try:
             os.makedirs(os.path.dirname(readme), exist_ok=True)
             with open(readme, "w", encoding="utf-8") as stream:
-                stream.write(README_TEMPLATE)
+                stream.write(readme_template(_i18n.LANG))
             readme_created = True
         except OSError as error:
-            print(f"提示：README.md 写入失败（{error}）", file=sys.stderr)
-    print(("已创建 " if create else "已存在，未改动 ") + path)
+            print(t("提示：README.md 写入失败（{error}）", error=error), file=sys.stderr)
+    print((t("已创建 ") if create else t("已存在，未改动 ")) + path)
     if readme_created:
-        print(f"已创建 {readme}")
+        print(t("已创建 {path}", path=readme))
     ignore = write_gitignore(path, bool(getattr(args, "git", False)))
     if ignore:
-        print(("已设为同步到 git（.herdr/ 可提交）：" if getattr(args, "git", False) else "默认不入库（.herdr/.gitignore 已写入）：") + ignore)
+        print((t("已设为同步到 git（.herdr/ 可提交）：{path}", path=ignore) if getattr(args, "git", False)
+           else t("默认不入库（.herdr/.gitignore 已写入）：{path}", path=ignore)))
     return 0
 
 def cmd_git(args):
@@ -76,7 +79,7 @@ def cmd_git(args):
     ignore = write_gitignore(path, args.state == "on")
     if not ignore:
         return 2
-    print(("已设为同步到 git：" if args.state == "on" else "已设为不入库：") + ignore)
+    print(t("已设为同步到 git：{path}", path=ignore) if args.state == "on" else t("已设为不入库：{path}", path=ignore))
     return 0
 
 def cmd_list(args):
@@ -85,10 +88,10 @@ def cmd_list(args):
     wanted = args.status or []
     for status in wanted:
         if status not in STATUSES:
-            raise TodoError(f"status 只能是 {'/'.join(STATUSES)}：{status}", 1)
+            raise TodoError(t("status 只能是 {names}：{status}", names="/".join(STATUSES), status=status), 1)
     due_filter = args.due
     if due_filter not in (None, "today", "overdue", "soon", "none"):
-        raise TodoError("--due 只能是 today / overdue / soon / none", 1)
+        raise TodoError(t("--due 只能是 today / overdue / soon / none"), 1)
 
     def keep(item):
         if wanted and item.get("status") not in wanted:
@@ -110,9 +113,10 @@ def cmd_list(args):
         })
         return 0
 
-    print(f"项目 {doc['project'] or '(未命名)'} · {len(rows)}/{len(doc['todos'])} 条 · 更新 {doc['updated']}")
+    print(t("项目 {project} · {shown}/{total} 条 · 更新 {updated}", project=doc["project"] or t("（未命名）"),
+            shown=len(rows), total=len(doc["todos"]), updated=doc["updated"]))
     if not rows:
-        print("（没有匹配的待办）")
+        print(t("（没有匹配的待办）"))
         return 0
     current = None
     for ref, item in rows:
@@ -126,7 +130,7 @@ def cmd_list(args):
 def cmd_add(args):
     title = " ".join(args.title).strip()
     if not title:
-        raise TodoError("标题不能为空", 1)
+        raise TodoError(t("标题不能为空"), 1)
     priority = "p2"
     for candidate in PRIORITIES:
         if getattr(args, candidate):
@@ -157,7 +161,7 @@ def cmd_add(args):
     if args.json:
         emit_json({"ok": True, "path": path, "items": [item_json(entry, ref)]})
     else:
-        print(f"已新增 {ref}  {entry['title']}  ({entry['priority']})")
+        print(t("已新增 {ref}  {title}  ({priority})", ref=ref, title=entry["title"], priority=entry["priority"]))
     return 0
 
 def _set_status(path, refs, status, as_json, by=None, run=None):
@@ -184,7 +188,7 @@ def _set_status(path, refs, status, as_json, by=None, run=None):
         emit_json({"ok": True, "path": path, "items": [item_json(item, ref) for ref, item in touched]})
     else:
         for ref, item in touched:
-            print(f"{ref} → {status}  {item['title']}")
+            print(t("{ref} → {status}  {title}", ref=ref, status=status, title=item["title"]))
     return 0
 
 def cmd_status(args, status):
@@ -209,7 +213,7 @@ def cmd_rm(args):
         emit_json({"ok": True, "path": path, "items": [item_json(item, ref) for ref, item in removed]})
     else:
         for ref, item in removed:
-            print(f"已删除 {ref}  {item['title']}")
+            print(t("已删除 {ref}  {title}", ref=ref, title=item["title"]))
     return 0
 
 def cmd_due(args):
@@ -229,7 +233,7 @@ def cmd_due(args):
         emit_json({"ok": True, "path": path, "items": [item_json(item, ref) for ref, item in touched]})
     else:
         for ref, item in touched:
-            print(f"{ref} due → {value or 'none'}  {item['title']}")
+            print(t("{ref} due → {value}  {title}", ref=ref, value=value or "none", title=item["title"]))
     return 0
 
 def cmd_note(args):
@@ -249,13 +253,13 @@ def cmd_note(args):
         emit_json({"ok": True, "path": path, "items": [item_json(item, ref) for ref, item in touched]})
     else:
         for ref, item in touched:
-            print(f"{ref} note 已更新（{len(note)} 字）  {item['title']}")
+            print(t("{ref} note 已更新（{count} 字）  {title}", ref=ref, count=len(note), title=item["title"]))
     return 0
 
 def cmd_comment(args):
     body = " ".join(args.text or []).strip()
     if not body:
-        raise TodoError("评论内容不能为空", 1)
+        raise TodoError(t("评论内容不能为空"), 1)
     by = whoami(getattr(args, "by", None))
 
     def change(doc):
@@ -274,7 +278,7 @@ def cmd_comment(args):
         emit_json({"ok": True, "path": path, "items": [item_json(item, ref) for ref, item in touched]})
     else:
         for ref, item in touched:
-            print(f"{ref} 已追加评论（{len(item.get('comments') or [])} 条）  {item['title']}")
+            print(t("{ref} 已追加评论（{count} 条）  {title}", ref=ref, count=len(item.get("comments") or []), title=item["title"]))
     return 0
 
 def move_items(todo_file, ids, direction, by):
@@ -297,7 +301,7 @@ def move_items(todo_file, ids, direction, by):
             moved = [(refs.get(item.get("id"), "#?"), item)
                      for item in list_doc["todos"] if item.get("id") in wanted]
             if not moved:
-                raise TodoError("没有可归档的条目", 1)
+                raise TodoError(t("没有可归档的条目"), 1)
             present = {item.get("id") for item in arch_doc["todos"]}
             for _ref, item in moved:
                 if item.get("id") in present:
@@ -314,7 +318,7 @@ def move_items(todo_file, ids, direction, by):
             moved = [(refs.get(item.get("id"), "#?"), item)
                      for item in arch_doc["todos"] if item.get("id") in wanted]
             if not moved:
-                raise TodoError("归档里没有这些条目", 1)
+                raise TodoError(t("归档里没有这些条目"), 1)
             present = {item.get("id") for item in list_doc["todos"]}
             for _ref, item in moved:
                 if item.get("id") in present:
@@ -335,6 +339,58 @@ def move_items(todo_file, ids, direction, by):
         write_doc(todo_file, list_doc)
     return moved
 
+def cmd_archive_add(args):
+    """Writes a task that never entered `todos.json` straight into the archive."""
+    title = " ".join(args.title).strip()
+    if not title:
+        raise TodoError(t("标题不能为空"), 1)
+    priority = "p2"
+    for candidate in PRIORITIES:
+        if getattr(args, candidate):
+            priority = candidate
+            break
+    tags = [tag.strip() for tag in (args.tag or []) if tag.strip()]
+    by = whoami(getattr(args, "by", None))
+    stamp = now_iso()
+    todo_file = require_path()
+    arch_file = archive_path(todo_file)
+    day = stamp[:10]
+    with locked(arch_file):
+        if os.path.isfile(arch_file):
+            _source, arch_doc = read_doc(arch_file)
+        else:
+            root = os.path.dirname(os.path.dirname(todo_file))
+            arch_doc = {"schema": 1, "project": os.path.basename(root.rstrip(os.sep)), "updated": stamp, "todos": []}
+        if not getattr(args, "force", False):
+            for existing in arch_doc["todos"]:
+                if existing.get("title") == title and text(existing.get("archived_at"))[:10] == day:
+                    ref = numbered_refs(arch_doc["todos"]).get(existing.get("id"), "#?")
+                    raise TodoError(t("归档里已有同名记录（{ref}）；加 --force 可再存一条", ref=ref), 1)
+        entry = canonical(
+            {"priority": priority, "tags": tags, "note": args.note or ""},
+            title,
+            "done",
+            stamp,
+        )
+        entry["id"] = new_id()
+        entry["created"] = stamp
+        entry["updated"] = stamp
+        entry["done_at"] = stamp
+        entry["done_by"] = by
+        entry["created_by"] = by
+        entry["archived_at"] = stamp
+        entry["archived_by"] = by
+        entry["archived_from"] = "done"
+        arch_doc["todos"].append(entry)
+        arch_doc["updated"] = stamp
+        write_doc(arch_file, arch_doc, ARCHIVE_KEYS)
+        ref = numbered_refs(arch_doc["todos"]).get(entry["id"], "#?")
+    if args.json:
+        emit_json({"ok": True, "path": arch_file, "items": [item_json(entry, ref)]})
+    else:
+        print(t("已归档临时任务 {ref}  {title}", ref=ref, title=entry["title"]))
+    return 0
+
 def cmd_archive(args):
     path = require_path()
     _source, doc = read_doc(path)
@@ -346,14 +402,14 @@ def cmd_archive(args):
                    "items": [item_json(item, ref) for ref, item in touched]})
     else:
         for ref, item in touched:
-            print(f"已归档 {ref}  {item.get('title')}")
+            print(t("已归档 {ref}  {title}", ref=ref, title=item.get("title")))
     return 0
 
 def cmd_restore(args):
     path = require_path()
     arch = archive_path(path)
     if not os.path.isfile(arch):
-        raise TodoError("还没有归档文件（.herdr/archive.json）", 1)
+        raise TodoError(t("还没有归档文件（.herdr/archive.json）"), 1)
     _source, doc = read_doc(arch)
     resolved = resolve_many(doc["todos"], args.refs)
     ids = [item.get("id") for _ref, item in resolved]
@@ -363,7 +419,7 @@ def cmd_restore(args):
                    "items": [item_json(item, ref) for ref, item in touched]})
     else:
         for ref, item in touched:
-            print(f"已恢复 {ref}  {item.get('title')}  → todo")
+            print(t("已恢复 {ref}  {title}  → todo", ref=ref, title=item.get("title")))
     return 0
 
 def cmd_archived(args):
@@ -385,13 +441,35 @@ def cmd_archived(args):
             "todos": [item_json(item, ref) for ref, item in rows],
         })
         return 0
-    print(f"项目 {text(doc.get('project')) or '(未命名)'} · 已归档 {len(rows)} 条" + (
-        f" · 更新 {text(doc.get('updated'))}" if text(doc.get("updated")) else ""))
+    print(t("项目 {project} · 已归档 {count} 条", project=text(doc.get("project")) or t("（未命名）"), count=len(rows))
+          + (f" · {t('更新')} {text(doc.get('updated'))}" if text(doc.get("updated")) else ""))
     if not rows:
-        print("（还没有归档的待办）")
+        print(t("（还没有归档的待办）"))
         return 0
     for ref, item in rows:
         print(describe(item, ref))
+    return 0
+
+def cmd_gc(args):
+    """Moves done items older than `--days` (default KEEP_DONE_DAYS) to the archive."""
+    path = require_path()
+    days = getattr(args, "days", None) or KEEP_DONE_DAYS
+    _source, doc = read_doc(path)
+    ids = stale_done_ids(doc["todos"], days=days)
+    if not ids:
+        if args.json:
+            emit_json({"ok": True, "path": path, "items": []})
+        else:
+            print(t("没有完成超过 {days} 天的条目", days=days))
+        return 0
+    touched = move_items(path, ids, "archive", whoami(getattr(args, "by", None)))
+    if args.json:
+        emit_json({"ok": True, "path": archive_path(path),
+                   "items": [item_json(item, ref) for ref, item in touched]})
+    else:
+        print(t("已归档 {count} 条完成超过 {days} 天的条目", count=len(touched), days=days))
+        for ref, item in touched:
+            print(f"  {ref}  {item.get('title')}")
     return 0
 
 def build_message(doc, rows):
@@ -414,10 +492,10 @@ def cmd_send(args):
     try:
         result = subprocess.run(["hc", "send", args.to, message], capture_output=True, text=True)
     except FileNotFoundError:
-        raise TodoError("找不到 hc 命令（herdr-core），消息未发送", 1)
+        raise TodoError(t("找不到 hc 命令（herdr-core），消息未发送"), 1)
     if result.returncode != 0:
         detail = (result.stderr or result.stdout or "").strip()
-        raise TodoError(f"hc send 失败（退出码 {result.returncode}）：{detail}", 1)
+        raise TodoError(t("hc send 失败（退出码 {code}）：{detail}", code=result.returncode, detail=detail), 1)
     stamp = now_iso()
 
     def change(current):
@@ -431,5 +509,5 @@ def cmd_send(args):
         return resolved
 
     mutate(path, change)
-    print(f"已发送给 {args.to}（{len(rows)} 条）", file=sys.stderr)
+    print(t("已发送给 {to}（{count} 条）", to=args.to, count=len(rows)), file=sys.stderr)
     return 0

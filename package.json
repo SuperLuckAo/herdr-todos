@@ -1,12 +1,13 @@
 {
   "name": "herdr-todos",
-  "version": "0.3.0",
+  "version": "0.5.0",
   "description": "Herdr 的待办面板 + todo CLI：每个项目一份 .herdr/todos.json，归档独立成 .herdr/archive.json",
   "type": "module",
   "bin": {
     "todo": "bin/todo"
   },
   "files": [
+    "todo.svg",
     "mod.json",
     "main.js",
     "src/",

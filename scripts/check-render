@@ -113,13 +113,24 @@ try {
   view.archiveLoaded = true;
   view.watched = "/tmp/probe";
   view.context = JSON.stringify({ on: null });
-  view.filterState = { ...view.filterState, status: "archived" };
+  view.filterState = { ...view.filterState, status: "all" };
+  view.history = true;
   view.render(cx);
   view.open("a1", cx); view.render(cx);
   view.selected.add("a1"); view.render(cx);
-  view.filterState = { ...view.filterState, status: "all" };
+  // 历史 also sends: opening the dialog must not early-return there.
+  view.openSend(cx);
+  view.markSent(["a1"], "pi", "probe", cx);
+  view.history = false;
   view.selected.clear(); view.selected.add("t1"); view.render(cx);
   view.open("t1", cx); view.render(cx);
+  // A done-by-agent card draws its footer + run popover.
+  view.open("t2", cx); view.render(cx);
+  view.runOpen = "t2"; view.render(cx);
+  view.runOpen = null;
+  // Every section folded is a state of its own.
+  view.openGroup = "-"; view.render(cx);
+  view.openGroup = "todo";
   console.log("PASS 归档视图 / 展开详情 / 多选条渲染通过");
 } catch (error) {
   console.log("FAIL", error.message);

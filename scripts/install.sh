@@ -8,7 +8,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 NAME="todos"
-MODE="link"
+MODE="copy"
 DIR="${HOME}/.config/herdr-app/mods"
 CLI_DIR="${HOME}/.local/bin"
 CLI="no"
@@ -19,7 +19,8 @@ usage() {
 用法: ./scripts/install.sh [选项]
 
   --name NAME   mod 目录名（默认 todos；非 todos 时会改写代码里的 mods/todos/ 资源前缀）
-  --copy        复制一份安装，而不是软链（软链默认，开发改代码即热重载）
+  --copy        复制一份安装（默认；Herdr 不跟随软链加载 svg 资源）
+  --link        改为软链本仓库（改代码即热重载，但当前 Herdr 版本下 svg 图标不显示）
   --dir DIR     mods 目录（默认 ~/.config/herdr-app/mods）
   --cli         同时把 bin/todo 软链到 ~/.local/bin（可用 --cli-dir 覆盖）
   --cli-dir D   CLI 安装目录（默认 ~/.local/bin）
@@ -32,6 +33,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --name) NAME="${2:?--name 需要值}"; shift 2 ;;
     --copy) MODE="copy"; shift ;;
+    --link) MODE="link"; shift ;;
     --dir) DIR="${2:?--dir 需要值}"; shift 2 ;;
     --cli) CLI="yes"; shift ;;
     --cli-dir) CLI_DIR="${2:?--cli-dir 需要值}"; CLI="yes"; shift 2 ;;
@@ -50,7 +52,10 @@ REPO_REAL="$(cd "$HERE/.." && pwd -P)"
 INSTALLED="no"
 
 if [ -e "$TARGET" ] || [ -L "$TARGET" ]; then
-  if [ -L "$TARGET" ] && [ "$(cd "$TARGET" && pwd -P)" = "$REPO_REAL" ]; then
+  # A link to this repo is already the requested state only in link mode; a copy
+  # install has to replace it, or the window keeps loading the symlinked folder
+  # (whose svg assets Herdr cannot read).
+  if [ "$MODE" = "link" ] && [ -L "$TARGET" ] && [ "$(cd "$TARGET" && pwd -P)" = "$REPO_REAL" ]; then
     echo "已安装（软链指向本仓库）：$TARGET"
     INSTALLED="yes"
   elif [ "$FORCE" = "yes" ]; then

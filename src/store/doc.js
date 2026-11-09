@@ -1,6 +1,7 @@
 // schema v1 文档：解析、归一化（裁剪空值、限制评论条数）、按固定字段顺序序列化。
 
 import { STATUSES, PRIORITIES, DUE, identity, runInfo, commentList, newId, dayNumber, isObject, messageOf, text } from "./schema.js";
+import { tr } from "../i18n/index.js";
 
 export const KEYS = ["id", "title", "note", "status", "priority", "due", "tags", "owner", "created", "updated", "done_at", "sent"];
 
@@ -12,12 +13,12 @@ export function parseDoc(source) {
   try {
     parsed = JSON.parse(source);
   } catch (error) {
-    throw new Error(`JSON 非法：${messageOf(error)}`);
+    throw new Error(tr("JSON 非法：{error}", { error: messageOf(error) }));
   }
-  if (!isObject(parsed)) throw new Error("顶层不是 JSON 对象");
+  if (!isObject(parsed)) throw new Error(tr("顶层不是 JSON 对象"));
   if (parsed.schema !== 1) {
-    const found = parsed.schema === undefined ? "缺失" : String(parsed.schema);
-    throw new Error(`schema 为 ${found}，本 mod 只认 schema 1`);
+    const found = parsed.schema === undefined ? tr("缺失") : String(parsed.schema);
+    throw new Error(tr("schema 为 {found}，本 mod 只认 schema 1", { found }));
   }
   return normalize(parsed);
 }

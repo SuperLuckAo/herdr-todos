@@ -48,9 +48,11 @@ schema 仍为 `1`（读取旧文件时缺省，不补 null）。
 ## 归档（`.herdr/archive.json`）
 
 - 文档形状与 `todos.json` 完全相同（`schema: 1` / `project` / `updated` / `todos[]`），只是每个条目多 `archived_at` / `archived_by` / `archived_from`。
-- **为什么分文件**：面板每 5 秒重读的只是 `todos.json`；归档历史不进入这条热路径。归档文件只在打开「已归档」视图（或执行 `todo archived/restore/archive`）时读取。
+- **为什么分文件**：面板每 5 秒重读的只是 `todos.json`；归档历史不进入这条热路径。归档文件只在打开「历史」视图（或执行 `todo archived/restore/archive/gc`）时读取。
+- **自动归档**：完成（`status: done`）超过 `KEEP_DONE_DAYS`（默认 7 天，`src/store/schema.js` / `cli/todo/schema.py`）的条目，面板在读到文档变更时静默移入归档；CLI 用 `todo gc [--days N]` 执行同一条路径。这样 `todos.json` 的大小只跟「还在做的工作」有关，不随历史增长。
+- **历史视图**：头部的「历史」按钮打开 `archive.json`，按 `archived_at` 分桶（今天 / 昨天 / 本周 / 更早），行与详情复用完成项 UI，只读，唯一操作是恢复。
 - **写入顺序**：先原子写 `archive.json`，再原子写 `todos.json`（两边各自 CAS / 锁）。中途失败最坏是多一份副本，不会丢条目；按 `id` 去重，重试幂等。
-- **只读**：归档条目不能改状态/备注/优先级，不能删，也不能发出去；唯一的写操作是 `restore`。
+- **只读**：归档条目不能改状态/备注/优先级；但允许「发送给 Agent」（`sent` 记录写回 `archive.json`）和删除（面板多选条删除，移除 `archive.json` 里的条目）。恢复用 `restore`。
 - **恢复**：条目回到 `todos.json`，`status` 置 `todo`，清空 `done_at` / `done_by` / `doing_by` 与三个归档字段，保留 `id`、`created`、`comments`、`run` 历史。
 - 归档文件缺失 = 没有归档；文件损坏 = 「已归档」视图显示错误条，不影响未归档列表。
 
@@ -132,6 +134,7 @@ writeDoc(root, doc, expected) -> Promise<null>   // CAS；expected 为 null 表�
 - 归档在 `.herdr/archive.json`：不在列表读取路径上，只在「已归档」里看；归档项只读，可恢复为待办。
 - 读：`todo list --json`；改状态：`todo start|done|block <序号|id>`；新增：`todo add "..."`。
 - 归档 / 恢复：`todo archive <序号|id>...` / `todo restore <序号|id>...` / `todo archived`。
+- 临时任务（从未进待办）：完成后先问用户是否归档；确认后 `todo archive-add "标题" --note "一句话" --by agent:<名字>`。
 - 没有该文件时执行 `todo init`；手改 JSON 时只改 `todos[]` 里自己的条目。
 - 状态只有 todo/doing/blocked/done；`due` 是 `YYYY-MM-DD` 或省略。
 - 完成后必须把对应条目 `status` 改为 done，并更新该条的 `updated`。

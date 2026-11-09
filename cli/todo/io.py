@@ -48,14 +48,14 @@ def read_doc(path):
     """Returns (text, doc). Raises TodoError on missing / unreadable file."""
     if not os.path.isfile(path):
         raise TodoError(
-            f"没有待办文件：{path}\n先执行：todo init",
+            t("没有待办文件：{path}\n先执行：todo init", path=path),
             1,
         )
     try:
         with open(path, "r", encoding="utf-8") as stream:
             source = stream.read()
     except OSError as error:
-        raise TodoError(f"读取失败：{error}", 2)
+        raise TodoError(t("读取失败：{error}", error=error), 2)
     return source, parse_doc(source)
 
 def write_doc(path, doc, keys=None):
@@ -64,7 +64,7 @@ def write_doc(path, doc, keys=None):
     try:
         json.loads(payload)
     except json.JSONDecodeError as error:  # defensive: must never happen
-        raise TodoError(f"待写入内容不是合法 JSON，已放弃：{error}", 2)
+        raise TodoError(t("待写入内容不是合法 JSON，已放弃：{error}", error=error), 2)
     directory = os.path.dirname(path) or "."
     os.makedirs(directory, exist_ok=True)
     handle, temp = tempfile.mkstemp(dir=directory, prefix=".todos.", suffix=".tmp")

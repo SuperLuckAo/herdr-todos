@@ -5,15 +5,19 @@
 import { View } from "gpui-kit";
 import { v_flex, InputState, TextareaState } from "gpui-base";
 import { readTextFile, writeTextFile, watchFolder, theme, run, appHome, agents, props, shared, openOverlay } from "herdr";
-import { location, resolveRoot, todoPath, archivePath, gitignorePath, GITIGNORE_OFF, GITIGNORE_ON, parseDoc, serialize, serializeArchive, archivedCopy, restoredCopy, EMPTY, newId, today, groupAndSort, groupKey, isBlocked, dueState, numbered } from "./store/index.js";
+import { location, resolveRoot, todoPath, archivePath, gitignorePath, GITIGNORE_OFF, GITIGNORE_ON, parseDoc, serialize, serializeArchive, archivedCopy, restoredCopy, EMPTY, newId, today, groupAndSort, groupKey, isBlocked, dueState, numbered, staleDoneIds } from "./store/index.js";
 import { pref, setPref } from "./send/index.js";
 import { SendDialog } from "./send/dialog.js";
 import { MOD_PREFIX } from "./paths.js";
 import * as ui from "./ui/index.js";
+import { currentLang, tr } from "./i18n/index.js";
 
 // The shared key the send dialog (src/send/dialog.js) writes once a message went
 // out; this pane reads it and does the bookkeeping (status, `sent`, the pick).
 const SENT = "todos.sent";
+// Rows are widgets, and a widget tree is built on every frame: render a window
+// of each group instead of the whole document. 显示更多 raises it by one batch.
+const REVEAL_PAGE = 60;
 
 // The circle cycles todo → doing → done → todo; `blocked` is set from the detail.
 const NEXT = { todo: "doing", doing: "done", done: "todo", blocked: "doing" };
@@ -25,7 +29,7 @@ const now = () => new Date().toISOString();
 const shortWho = (who) => {
   const value = typeof who === "string" ? who : "";
   if (!value) return "";
-  return value.startsWith("agent:") ? value.slice(6) : value === "me" ? "我" : value;
+  return value.startsWith("agent:") ? value.slice(6) : value === "me" ? tr("我") : value;
 };
 const tomorrow = () => {
   const date = new Date();
@@ -62,7 +66,15 @@ function applyStatus(item, status, at = now()) {
 function protocolSection(source) {
   const text = typeof source === "string" ? source : "";
   const at = text.indexOf("## 项目待办");
-  return at < 0 ? "" : `${text.slice(at).trim()}\n`;
+  if (at >= 0) return `${text.slice(at).trim()}\n`;
+  // The English docs use the translated heading.
+  const english = text.indexOf("## Project todos");
+  return english < 0 ? "" : `${text.slice(english).trim()}\n`;
+}
+
+/** The docs file matching the panel language (`docs/en/` mirrors `docs/`). */
+function docsPath(name) {
+  return `${appHome()}/${MOD_PREFIX}docs/${currentLang() === "en" ? "en/" : ""}${name}`;
 }
 
 export default class Todos extends View {
@@ -87,6 +99,13 @@ export default class Todos extends View {
     this.archiveError = null;
     this.archiveLoaded = false;
     this.archiveLoading = false;
+    // Derived views are pure functions of (document, filters, query). Cached by
+    // object identity so a refresh that changed nothing costs no rebuild, and a
+    // single render pass does not re-sort the same list for every reader.
+    this.groupCache = null;
+    this.numberCache = null;
+    this.countCache = null;
+    this.hiddenCache = null;
 
     // What the person is doing with it. Kept across reloads on purpose.
     // Filters (structure) and search (text) are separate things.
@@ -98,15 +117,26 @@ export default class Todos extends View {
       tag: "all",
     };
     this.query = "";
+    // 历史 (archive) is a whole view, not a status filter; reset per project below.
+    this.history = false;
     this.selected = new Set();
     this.expanded = null;
     // `editing` is the id whose inline edit panel is open. Only an open, not yet
     // done item (todo / doing / blocked) may be edited; done is read-only.
     this.editing = null;
     this.edits = new Map();
+    // Which item's agent-run popover is open (the info icon in the footer).
+    this.runOpen = null;
     // The claimed bar lists three entries; the rest lives behind a click.
     this.claimedOpen = false;
-    this.collapsed = pref("collapsed", { done: true });
+    // One section is open at a time (accordion); "" means "first non-empty"
+    // until the person picks one, "-" means every section is folded.
+    this.openGroup = pref("openGroup", "");
+    // Per-group rendered-row budget: 0 means the first REVEAL_PAGE rows.
+    this.reveal = {};
+    // The last sweep attempt's token, so a failed/again-unchanged document does
+    // not try to archive the same old done items on every 5s reload.
+    this.autoSwept = null;
     this.creating = false;
     this.confirm = null;
     this.panel = null;
@@ -143,32 +173,85 @@ export default class Todos extends View {
       });
     };
     this.trackFocus = trackFocus;
-    this.search = InputState.new({ placeholder: "搜索标题与备注" });
-    this.search.on("change", (_event, cx) => this.setQuery(this.search.value(), cx));
-    // The create panel's fields: created once, reset on open, never in render.
-    this.createForm = {
-      title: InputState.new({ placeholder: "要做什么？" }),
-      note: TextareaState.new({ placeholder: "详细需求、验收标准…", rows: 4 }),
-      due: InputState.new({ placeholder: "YYYY-MM-DD" }),
-      tags: InputState.new({ placeholder: "用空格分隔，例如 ui api" }),
-      priority: "p2",
-    };
-    this.createForm.title.on("submit", (_event, cx) => this.commitCreate(cx));
-    this.createForm.note.on("submit", (_event, cx) => this.commitCreate(cx));
-    this.createForm.due.on("submit", (_event, cx) => this.commitCreate(cx));
-    // Re-render while typing so the 创建 button reflects an empty title.
-    this.createForm.title.on("change", (_event, cx) => cx.notify());
-    trackFocus("search", this.search);
-    trackFocus("create.title", this.createForm.title);
-    trackFocus("create.note", this.createForm.note);
-    trackFocus("create.due", this.createForm.due);
-    trackFocus("create.tags", this.createForm.tags);
+    this.search = this.makeSearch();
+    this.createForm = this.makeCreateForm();
 
     this.reload(cx);
     cx.timer.every(5000, (cx) => {
       this.trackAgents(cx);
       this.reload(cx, true);
     });
+  }
+
+  /** The search box: one state, wired once. Rebuilt on a language switch. */
+  makeSearch() {
+    const state = InputState.new({ placeholder: tr("搜索标题与备注") });
+    state.on("change", (_event, cx) => this.setQuery(state.value(), cx));
+    if (this.trackFocus) this.trackFocus("search", state);
+    return state;
+  }
+
+  /** The create form's fields: created once, reset on open, never in render. */
+  makeCreateForm() {
+    const form = {
+      title: InputState.new({ placeholder: tr("要做什么？") }),
+      note: TextareaState.new({ placeholder: tr("详细需求、验收标准…"), rows: 4 }),
+      due: InputState.new({ placeholder: "YYYY-MM-DD" }),
+      tags: InputState.new({ placeholder: tr("用空格分隔，例如 ui api") }),
+      priority: "p2",
+    };
+    form.title.on("submit", (_event, cx) => this.commitCreate(cx));
+    form.note.on("submit", (_event, cx) => this.commitCreate(cx));
+    form.due.on("submit", (_event, cx) => this.commitCreate(cx));
+    // Re-render while typing so the 创建 button reflects an empty title.
+    form.title.on("change", (_event, cx) => cx.notify());
+    if (this.trackFocus) {
+      this.trackFocus("create.title", form.title);
+      this.trackFocus("create.note", form.note);
+      this.trackFocus("create.due", form.due);
+      this.trackFocus("create.tags", form.tags);
+    }
+    return form;
+  }
+
+  /**
+   * A language switch must rebuild the retained input states: a placeholder is
+   * fixed when the state is created, so it would otherwise stay in the old
+   * language. Values (drafts included) carry over.
+   */
+  relocalize(cx) {
+    const value = (state) => (state && typeof state.value === "function" ? state.value() : "");
+    const query = value(this.search);
+    this.search = this.makeSearch();
+    this.search.set_value(query);
+    if (this.createForm) {
+      const old = this.createForm;
+      const draft = {
+        title: value(old.title), note: value(old.note), due: value(old.due),
+        tags: value(old.tags), priority: old.priority,
+      };
+      this.createForm = this.makeCreateForm();
+      this.createForm.title.set_value(draft.title);
+      this.createForm.note.set_value(draft.note);
+      this.createForm.due.set_value(draft.due);
+      this.createForm.tags.set_value(draft.tags);
+      this.createForm.priority = draft.priority;
+    }
+    for (const [id, edit] of this.edits) {
+      const item = this.find(id);
+      if (!item) continue;
+      const draft = {
+        title: value(edit.title), note: value(edit.note), due: value(edit.due),
+        tags: value(edit.tags), comment: value(edit.comment), priority: edit.priority,
+      };
+      const next = this.makeEdit(item, cx);
+      for (const key of ["title", "note", "due", "tags", "comment"]) {
+        if (next[key]) next[key].set_value(draft[key]);
+      }
+      next.priority = draft.priority;
+      this.edits.set(id, next);
+    }
+    cx.notify();
   }
 
   // Reads the file. `quiet` only notifies when the text actually changed, which
@@ -187,6 +270,7 @@ export default class Todos extends View {
       this.busy = false;
       this.selected.clear();
       this.expanded = null;
+      this.runOpen = null;
       this.edits.clear();
       this.creating = false;
       this.confirm = null;
@@ -198,6 +282,13 @@ export default class Todos extends View {
       this.archiveError = null;
       this.archiveLoaded = false;
       this.archiveLoading = false;
+      this.history = false;
+      this.reveal = {};
+      this.autoSwept = null;
+      this.groupCache = null;
+      this.numberCache = null;
+      this.countCache = null;
+      this.hiddenCache = null;
     }
     if (!cwd || this.loading) return;
     // A write is in flight: its CAS already re-reads the truth, so let it finish.
@@ -209,22 +300,35 @@ export default class Todos extends View {
         if (!root || key() !== context) return;
         const source = await readTextFile(todoPath(root), { on });
         if (key() !== context) return;
-        const changed = source !== this.raw;
+        const changed = source !== this.raw || root !== this.root;
         this.root = root;
         this.on = on;
         this.raw = source;
-        this.error = null;
-        this.doc = null;
-        if (source !== null) {
-          try {
-            this.doc = parseDoc(source);
-          } catch (error) {
-            this.error = messageOf(error);
+        // The 5s fallback timer reads the file even when nobody touched it. Same
+        // bytes and same root mean the parsed document is still the truth: keep
+        // it instead of re-parsing and rebuilding every todo object.
+        if (changed) {
+          this.error = null;
+          this.doc = null;
+          if (source !== null) {
+            try {
+              this.doc = parseDoc(source);
+            } catch (error) {
+              this.error = messageOf(error);
+            }
           }
+          // Finished work older than KEEP_DONE_DAYS leaves the hot file: the
+          // archive is where history belongs, and `todos.json` stays small.
+          this.maybeAutoArchive(cx);
         }
-        // A refresh must not keep selected or edited items that are gone.
+        // A refresh must not keep selected or edited items that are gone. In
+        // 历史 the visible document is the archive: pruning against
+        // `todos.json` folded every opened card five seconds after it opened.
         const present = new Set(this.doc ? this.doc.todos.map((item) => item.id) : []);
-        for (const id of [...this.selected]) if (!present.has(id)) this.selected.delete(id);
+        const visible = this.isArchiveView()
+          ? new Set(this.archiveDoc ? this.archiveDoc.todos.map((item) => item.id) : [])
+          : present;
+        for (const id of [...this.selected]) if (!visible.has(id)) this.selected.delete(id);
         let pruned = false;
         for (const id of Object.keys(this.pending)) {
           if (!present.has(id)) {
@@ -234,7 +338,7 @@ export default class Todos extends View {
         }
         if (pruned) setPref("pending", this.pending);
         if (this.pruneConfirmed(present)) setPref("confirmed", this.confirmed);
-        if (this.expanded && !present.has(this.expanded)) this.closeDetail();
+        if (this.expanded && !visible.has(this.expanded)) this.closeDetail();
         this.watch(root, cx);
         if (this.isArchiveView()) this.ensureArchive(cx, true);
         if (!quiet || changed) cx.notify();
@@ -284,9 +388,9 @@ export default class Todos extends View {
       }
     };
     if (!root || !this.doc || this.error || this.busy) {
-      refuse(this.error ? `无法写入：${this.error}`
-        : this.busy ? "正在写入，请稍后再试"
-          : "清单还没准备好，请稍后再试");
+      refuse(this.error ? tr("无法写入：{error}", { error: this.error })
+        : this.busy ? tr("正在写入，请稍后再试")
+          : tr("清单还没准备好，请稍后再试"));
       return;
     }
     const path = todoPath(root);
@@ -297,7 +401,7 @@ export default class Todos extends View {
         let snapshot = null;
         try {
           const source = await readTextFile(path, { on });
-          if (source === null) throw new Error("待办文件不见了");
+          if (source === null) throw new Error(tr("待办文件不见了"));
           snapshot = parseDoc(source);
           const next = change(snapshot);
           if (!next) { failure = null; break; }
@@ -328,6 +432,45 @@ export default class Todos extends View {
     });
   }
 
+  /** The same CAS + rebase loop as `mutate`, against `archive.json`. */
+  mutateArchive(change, cx) {
+    const root = this.root, on = this.on, context = this.context;
+    if (!root || this.busy) return;
+    const path = archivePath(root);
+    this.busy = true;
+    cx.spawn(async (cx) => {
+      let failure = null;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        let snapshot = null;
+        try {
+          const source = await readTextFile(path, { on });
+          if (source === null) throw new Error(tr("归档文件不见了"));
+          snapshot = parseDoc(source);
+          const next = change(snapshot);
+          if (!next) { failure = null; break; }
+          next.updated = now();
+          const text = serializeArchive(next);
+          await writeTextFile(path, text, source);
+          failure = null;
+          if (key() === context) {
+            this.archiveRaw = text;
+            this.archiveDoc = next;
+            this.archiveError = null;
+          }
+          break;
+        } catch (error) {
+          failure = messageOf(error);
+          if (snapshot === null) break;
+        }
+      }
+      if (key() === context) {
+        this.busy = false;
+        if (failure) this.notice = { text: tr("归档写盘失败：{error}", { error: failure }), tone: "danger" };
+        cx.notify();
+      }
+    });
+  }
+
   retryConflict(cx) {
     const pending = this.conflict ? this.conflict.pending : null;
     this.conflict = null;
@@ -351,7 +494,7 @@ export default class Todos extends View {
         await this.writeReadme(root);
         await this.writeGitignore(root).catch(() => {});
       } catch (error) {
-        if (key() === context) this.notice = { text: `初始化失败：${messageOf(error)}`, tone: "danger" };
+        if (key() === context) this.notice = { text: tr("初始化失败：{error}", { error: messageOf(error) }), tone: "danger" };
       } finally {
         if (key() === context) {
           this.busy = false;
@@ -369,7 +512,7 @@ export default class Todos extends View {
   async writeReadme(root) {
     let source = null;
     try {
-      source = await readTextFile(`${appHome()}/${MOD_PREFIX}docs/schema.md`);
+      source = await readTextFile(docsPath("schema.md"));
     } catch {
       return;
     }
@@ -393,7 +536,10 @@ export default class Todos extends View {
   }
 
   openCount() {
-    return this.doc ? this.doc.todos.filter((item) => item.status !== "done").length : 0;
+    if (this.countCache && this.countCache.doc === this.doc) return this.countCache.value;
+    const value = this.doc ? this.doc.todos.filter((item) => item.status !== "done").length : 0;
+    this.countCache = { doc: this.doc, value };
+    return value;
   }
 
   find(id) {
@@ -426,7 +572,17 @@ export default class Todos extends View {
   }
 
   isCollapsed(status) {
-    return this.collapsed[status] === true;
+    return this.openGroup !== status;
+  }
+
+  /** How many rows of a group are built into the view (the rest wait behind 显示更多). */
+  revealCount(status) {
+    return REVEAL_PAGE + (this.reveal[status] || 0);
+  }
+
+  revealMore(status, cx) {
+    this.reveal = { ...this.reveal, [status]: (this.reveal[status] || 0) + REVEAL_PAGE };
+    cx.notify();
   }
 
   // `[{ status, items: [{ item, number }] }]`, filtered, numbered by creation
@@ -483,8 +639,12 @@ export default class Todos extends View {
   // How many items the filters (not the search box) are hiding.
   hiddenByFilters() {
     if (this.isArchiveView()) return 0;
+    const cache = this.hiddenCache;
+    if (cache && cache.doc === this.doc && cache.filter === this.filterState) return cache.value;
     const todos = this.doc ? this.doc.todos : [];
-    return todos.filter((item) => !this.matchesFilters(item)).length;
+    const value = todos.filter((item) => !this.matchesFilters(item)).length;
+    this.hiddenCache = { doc: this.doc, filter: this.filterState, value };
+    return value;
   }
 
   // Distinct tags with their counts, for the tag filter.
@@ -499,12 +659,12 @@ export default class Todos extends View {
 
   setFilterField(name, value, cx) {
     if (name === "status" && value !== this.filterState.status) {
-      // The two documents do not share ids: the pick and the open card must go.
+      // The filters act on the open list; the archive is a separate view, so a
+      // status change also drops the pick and the open card.
       this.selected.clear();
       this.editing = null;
       this.closeDetail();
       this.expanded = null;
-      if (value === "archived") this.ensureArchive(cx);
     }
     this.filterState = { ...this.filterState, [name]: value };
     if (name === "due") setPref("filter", value);
@@ -520,31 +680,72 @@ export default class Todos extends View {
 
   groups() {
     const source = this.sourceItems();
-    const numbers = numbered(source);
+    const cache = this.groupCache;
+    if (cache && cache.source === source && cache.filter === this.filterState && cache.query === this.query) {
+      return cache.value;
+    }
+    const numbers = this.numbersOf(source);
     const query = this.query.trim().toLowerCase();
     const visible = source.filter((item) => {
       if (query && !`${item.title} ${item.note || ""}`.toLowerCase().includes(query)) return false;
       return this.isArchiveView() ? true : this.matchesFilters(item);
     });
     if (this.isArchiveView()) {
-      // One read-only bucket, newest archive first: history is read by time, not
-      // by status (the status of an archived item is only a fact).
-      const items = [...visible].sort((a, b) => String(b.archived_at || "").localeCompare(String(a.archived_at || "")));
-      if (!items.length) return [];
-      return [{ status: "archived", items: items.map((item) => ({ item, number: numbers.get(item.id) || 0 })) }];
+      // 历史 is one read-only document, bucketed by when it was archived: the
+      // status an archived item reached is a fact, not a section.
+      const day = today();
+      const yesterday = today(new Date(Date.now() - 86400000));
+      const weekStart = (() => {
+        const date = new Date();
+        const offset = (date.getDay() + 6) % 7;
+        date.setDate(date.getDate() - offset);
+        return today(date);
+      })();
+      const buckets = new Map([["today", []], ["yesterday", []], ["week", []], ["earlier", []]]);
+      for (const item of visible) {
+        const stamp = String(item.archived_at || "").slice(0, 10);
+        const key = !stamp ? "earlier"
+          : stamp === day ? "today"
+            : stamp === yesterday ? "yesterday"
+              : stamp >= weekStart ? "week" : "earlier";
+        buckets.get(key).push(item);
+      }
+      const labels = { today: tr("今天"), yesterday: tr("昨天"), week: tr("本周"), earlier: tr("更早") };
+      const value = ["today", "yesterday", "week", "earlier"]
+        .filter((key) => buckets.get(key).length)
+        .map((key) => ({
+          status: key,
+          label: labels[key],
+          items: buckets.get(key)
+            .sort((a, b) => String(b.archived_at || "").localeCompare(String(a.archived_at || "")))
+            .map((item) => ({ item, number: numbers.get(item.id) || 0 })),
+        }));
+      this.groupCache = { source, filter: this.filterState, query: this.query, value };
+      return value;
     }
     const groups = groupAndSort(visible).map((group) => ({
       status: group.status,
       items: group.items.map((item) => ({ item, number: numbers.get(item.id) || 0 })),
     }));
     // While looking for something, an empty group is just noise.
-    return this.filterCount() || query ? groups.filter((group) => group.items.length) : groups;
+    const value = this.filterCount() || query ? groups.filter((group) => group.items.length) : groups;
+    this.groupCache = { source, filter: this.filterState, query: this.query, value };
+    return value;
+  }
+
+  /** `numbered()` memoised by the todo array it was derived from. */
+  numbersOf(source) {
+    const cache = this.numberCache;
+    if (cache && cache.source === source) return cache.value;
+    const value = numbered(source);
+    this.numberCache = { source, value };
+    return value;
   }
 
   // The selected todos, with their inline numbers.
   picked() {
     const source = this.sourceItems();
-    const numbers = numbered(source);
+    const numbers = this.numbersOf(source);
     return source
       .filter((item) => this.selected.has(item.id))
       .map((item) => ({ item, number: numbers.get(item.id) || 0 }))
@@ -563,8 +764,12 @@ export default class Todos extends View {
   }
 
   toggleGroup(status, cx) {
-    this.collapsed = { ...this.collapsed, [status]: !this.isCollapsed(status) };
-    setPref("collapsed", this.collapsed);
+    // Accordion: opening one folds the rest; pressing the open one folds it too
+    // ("-" = everything folded). A pick from the old section is dropped.
+    this.openGroup = this.openGroup === status ? "-" : status;
+    this.selected.clear();
+    this.confirm = null;
+    setPref("openGroup", this.openGroup);
     cx.notify();
   }
 
@@ -614,13 +819,13 @@ export default class Todos extends View {
     const form = this.createForm;
     const title = form.title.value().trim();
     if (!title) {
-      this.notice = { text: "标题不能为空", tone: "danger" };
+      this.notice = { text: tr("标题不能为空"), tone: "danger" };
       cx.notify();
       return;
     }
     const due = form.due.value().trim();
     if (due && !/^\d{4}-\d{2}-\d{2}$/.test(due)) {
-      this.notice = { text: "截止日期写成 YYYY-MM-DD", tone: "danger" };
+      this.notice = { text: tr("截止日期写成 YYYY-MM-DD"), tone: "danger" };
       cx.notify();
       return;
     }
@@ -647,6 +852,8 @@ export default class Todos extends View {
         updated: at,
         done_at: null,
         sent: [],
+        // Created from the panel = by the person; `todo add` records its own.
+        created_by: "me",
       });
       return doc;
     }, cx);
@@ -722,19 +929,19 @@ export default class Todos extends View {
     if (!edit || !item) return;
     // Write-layer guard for the read-only rule (the UI already hides the pencil).
     if (!this.canEdit(item)) {
-      this.notice = { text: "这一条现在不可编辑", tone: "danger" };
+      this.notice = { text: tr("这一条现在不可编辑"), tone: "danger" };
       cx.notify();
       return;
     }
     const title = edit.title.value().trim();
     if (!title) {
-      this.notice = { text: "标题不能为空", tone: "danger" };
+      this.notice = { text: tr("标题不能为空"), tone: "danger" };
       cx.notify();
       return;
     }
     const due = edit.due.value().trim();
     if (due && !/^\d{4}-\d{2}-\d{2}$/.test(due)) {
-      this.notice = { text: "截止日期写成 YYYY-MM-DD", tone: "danger" };
+      this.notice = { text: tr("截止日期写成 YYYY-MM-DD"), tone: "danger" };
       cx.notify();
       return;
     }
@@ -761,7 +968,7 @@ export default class Todos extends View {
       if (!this.edits.has(id)) return;
       this.expanded = id;
       this.editing = id;
-      this.notice = { text: `保存失败：${failure}（草稿还在）`, tone: "danger" };
+      this.notice = { text: tr("保存失败：{error}（草稿还在）", { error: failure }), tone: "danger" };
       cx.notify();
     }, () => {
       // Written: collapse back to the read-only row (no detail fold-out).
@@ -811,7 +1018,7 @@ export default class Todos extends View {
     const item = this.find(id);
     if (!item) return;
     if (!this.canEdit(item)) {
-      this.notice = { text: "这一条现在不可编辑", tone: "danger" };
+      this.notice = { text: tr("这一条现在不可编辑"), tone: "danger" };
       cx.notify();
       return;
     }
@@ -827,10 +1034,10 @@ export default class Todos extends View {
   makeEdit(item, cx) {
     const edit = {
       title: InputState.new({ value: item.title }),
-      note: TextareaState.new({ value: item.note || "", placeholder: "备注", rows: 3 }),
+      note: TextareaState.new({ value: item.note || "", placeholder: tr("备注"), rows: 3 }),
       due: InputState.new({ value: item.due || "", placeholder: "YYYY-MM-DD" }),
-      tags: InputState.new({ value: (item.tags || []).join(" "), placeholder: "用空格分隔，例如 ui api" }),
-      comment: InputState.new({ placeholder: "添加评论…" }),
+      tags: InputState.new({ value: (item.tags || []).join(" "), placeholder: tr("用空格分隔，例如 ui api") }),
+      comment: InputState.new({ placeholder: tr("添加评论…") }),
       // Draft-only fields: the item is not touched until 完成.
       priority: item.priority || "p2",
     };
@@ -845,6 +1052,7 @@ export default class Todos extends View {
   closeDetail(cx) {
     const id = this.expanded;
     this.expanded = null;
+    this.runOpen = null;
     if (this.editing === id) this.editing = null;
     const edit = id ? this.edits.get(id) : null;
     if (edit) {
@@ -886,9 +1094,24 @@ export default class Todos extends View {
     cx.notify();
   }
 
+  /** One status at a time: a pick that mixes statuses would offer actions that
+   *  only half apply, and the bar grew past the pane. Picking a different status
+   *  starts a new pick. */
   toggleSelect(id, cx) {
-    if (this.selected.has(id)) this.selected.delete(id);
-    else this.selected.add(id);
+    if (this.selected.has(id)) {
+      this.selected.delete(id);
+      this.confirm = null;
+      cx.notify();
+      return;
+    }
+    const item = this.find(id);
+    const status = item ? item.status : null;
+    const mixed = [...this.selected].some((other) => {
+      const entry = this.find(other);
+      return !entry || entry.status !== status;
+    });
+    if (mixed) this.selected.clear();
+    this.selected.add(id);
     this.confirm = null;
     cx.notify();
   }
@@ -912,6 +1135,12 @@ export default class Todos extends View {
 
   selectedHas(status) {
     return this.selectedItems().some((item) => item.status === status);
+  }
+
+  /** Every pick is in `status` (and there is at least one). */
+  selectedAll(status) {
+    const items = this.selectedItems();
+    return items.length > 0 && items.every((item) => item.status === status);
   }
 
   bulk(status, cx) {
@@ -955,6 +1184,16 @@ export default class Todos extends View {
     this.confirm = null;
     this.selected.clear();
     this.closeDetail();
+    // 历史 deletes from the archive document; the list deletes from todos.json.
+    if (this.isArchiveView()) {
+      this.mutateArchive((doc) => {
+        const before = doc.todos.length;
+        doc.todos = doc.todos.filter((item) => !ids.includes(item.id));
+        return doc.todos.length === before ? null : doc;
+      }, cx);
+      cx.notify();
+      return;
+    }
     this.mutate((doc) => {
       const before = doc.todos.length;
       doc.todos = doc.todos.filter((item) => !ids.includes(item.id));
@@ -965,10 +1204,37 @@ export default class Todos extends View {
 
   // ---- archive ------------------------------------------------------------
   // Archived todos live in `.herdr/archive.json`, a document with the same
-  // schema: the list stays small, and history is only read when 已归档 is open.
+  // schema: the list stays small, and history is only read when 历史 is open.
 
   isArchiveView() {
-    return this.filterState.status === "archived";
+    return this.history === true;
+  }
+
+  /** 历史 is a view over another file, not a status filter: it has its own entry
+   *  in the header and its own way back. */
+  toggleHistory(cx) {
+    if (this.isArchiveView()) { this.closeHistory(cx); return; }
+    // 历史 owns the body: a half-filled create form must not stay behind it.
+    if (this.creating) this.cancelCreate(cx);
+    this.history = true;
+    this.panel = null;
+    this.selected.clear();
+    this.editing = null;
+    this.closeDetail();
+    this.expanded = null;
+    this.ensureArchive(cx);
+    cx.notify();
+  }
+
+  closeHistory(cx) {
+    if (!this.isArchiveView()) return;
+    this.history = false;
+    this.panel = null;
+    this.selected.clear();
+    this.editing = null;
+    this.closeDetail();
+    this.expanded = null;
+    cx.notify();
   }
 
   // The list the panel is showing: the open todos, or the archive view.
@@ -979,6 +1245,18 @@ export default class Todos extends View {
 
   archiveItems() {
     return this.archiveDoc ? this.archiveDoc.todos : [];
+  }
+
+  /** Moves done items older than KEEP_DONE_DAYS out of the hot file. Runs on a
+   *  real document change only, and is silent: nobody asked for it. */
+  maybeAutoArchive(cx) {
+    if (this.busy || !this.doc || this.error) return;
+    const ids = staleDoneIds(this.doc.todos);
+    if (!ids.length) return;
+    const token = `${this.raw ? this.raw.length : 0}:${ids.length}:${ids[0]}`;
+    if (this.autoSwept === token) return;
+    this.autoSwept = token;
+    this.moveItems(ids, "archive", cx, { auto: true });
   }
 
   /** Reads the archive file (once per project, again on a real change). */
@@ -1015,6 +1293,14 @@ export default class Todos extends View {
 
   archiveSelected(cx) {
     if (this.isArchiveView()) return;
+    // 只有完成的条目可以归档: unfinished work stays in the list.
+    const items = this.selectedItems();
+    if (!items.length) return;
+    if (!items.every((item) => item.status === "done")) {
+      this.notice = { text: tr("只有完成的条目可以归档"), tone: "danger" };
+      cx.notify();
+      return;
+    }
     this.moveItems([...this.selected], "archive", cx);
   }
 
@@ -1024,6 +1310,12 @@ export default class Todos extends View {
   }
 
   archiveOne(id, cx) {
+    const item = this.find(id);
+    if (!item || item.status !== "done") {
+      this.notice = { text: tr("只有完成的条目可以归档"), tone: "danger" };
+      cx.notify();
+      return;
+    }
     this.moveItems([id], "archive", cx);
   }
 
@@ -1036,19 +1328,21 @@ export default class Todos extends View {
    * on each (archive written first, so a crashed move leaves a copy, never a
    * lost entry), retried on a stale snapshot like every other write.
    */
-  moveItems(ids, direction, cx) {
+  moveItems(ids, direction, cx, options = {}) {
     const wanted = new Set(Array.isArray(ids) ? ids : []);
     if (!wanted.size) return;
+    const auto = options.auto === true;
     const root = this.root, on = this.on, context = this.context;
     const toArchive = direction === "archive";
     const refuse = (text) => {
+      if (auto) return;
       this.notice = { text, tone: "danger" };
       cx.notify();
     };
     if (!root || !this.doc || this.error || this.busy) {
-      refuse(this.error ? `无法写入：${this.error}`
-        : this.busy ? "正在写入，请稍后再试"
-          : "清单还没准备好，请稍后再试");
+      refuse(this.error ? tr("无法写入：{error}", { error: this.error })
+        : this.busy ? tr("正在写入，请稍后再试")
+          : tr("清单还没准备好，请稍后再试"));
       return;
     }
     const listPath = todoPath(root), archPath = archivePath(root);
@@ -1059,7 +1353,7 @@ export default class Todos extends View {
         let listSource = null, archSource = null;
         try {
           listSource = await readTextFile(listPath, { on });
-          if (listSource === null) throw new Error("待办文件不见了");
+          if (listSource === null) throw new Error(tr("待办文件不见了"));
           archSource = await readTextFile(archPath, { on });
           const listDoc = parseDoc(listSource);
           const archDoc = archSource === null ? EMPTY(dirName(root)) : parseDoc(archSource);
@@ -1108,10 +1402,15 @@ export default class Todos extends View {
       }
       if (key() === context) {
         this.busy = false;
-        this.selected.clear();
+        if (auto) {
+          // Only the swept ids leave the pick; the rest of the selection stands.
+          for (const id of wanted) this.selected.delete(id);
+        } else {
+          this.selected.clear();
+        }
         if (this.expanded && !this.sourceItems().some((item) => item.id === this.expanded)) this.closeDetail();
-        if (failure) this.notice = { text: `归档写盘失败：${failure}`, tone: "danger" };
-        else if (moved) this.notice = { text: `${toArchive ? "已归档" : "已恢复"} ${moved} 项`, tone: "ok" };
+        if (failure) this.notice = { text: tr("归档写盘失败：{error}", { error: failure }), tone: "danger" };
+        else if (moved && !auto) this.notice = { text: tr("{action} {n} 项", { action: tr(toArchive ? "已归档" : "已恢复"), n: moved }), tone: "ok" };
         cx.notify();
       }
     });
@@ -1122,7 +1421,6 @@ export default class Todos extends View {
   /** Opens the send dialog as an overlay: the pane keeps its scroll, its pick and
    *  its list (no in-pane page swap), and the dialog owns the note and the target. */
   openSend(cx) {
-    if (this.isArchiveView()) return;
     if (!this.selected.size) return;
     const picked = this.picked();
     if (!picked.length) return;
@@ -1132,6 +1430,8 @@ export default class Todos extends View {
         mod: "todos", kind: "dialog", width: 640, height: 560,
         props: {
           dialog: "send",
+          // The overlay has its own storage; hand it the language to render in.
+          lang: currentLang(),
           ids: picked.map((entry) => entry.item.id),
           items: picked.map((entry) => ({
             id: entry.item.id, number: entry.number, title: entry.item.title,
@@ -1147,7 +1447,7 @@ export default class Todos extends View {
         },
       });
     } catch (error) {
-      this.notice = { text: `对话框没能打开：${messageOf(error)}`, tone: "danger" };
+      this.notice = { text: tr("对话框没能打开：{error}", { error: messageOf(error) }), tone: "danger" };
     }
     cx.notify();
   }
@@ -1157,7 +1457,7 @@ export default class Todos extends View {
   handleSent(sent, cx) {
     const ids = Array.isArray(sent.ids) ? sent.ids : [];
     this.selected = new Set([...this.selected].filter((id) => !ids.includes(id)));
-    this.notice = { text: sent.to ? `已发送给 ${sent.to}` : "已发送", tone: "ok" };
+    this.notice = { text: sent.to ? tr("已发送给 {to}", { to: sent.to }) : tr("已发送"), tone: "ok" };
     this.markSent(ids, String(sent.to || ""), String(sent.text || ""), cx);
     cx.notify();
   }
@@ -1166,6 +1466,22 @@ export default class Todos extends View {
   // The pref is re-read here, so a toggle inside the dialog applies right away.
   markSent(ids, to, message, cx) {
     if (!pref("send.mark", true) || ids.length === 0) return;
+    // 历史 is a separate document: the record belongs in `archive.json`, and the
+    // status of an archived entry stays as it is.
+    if (this.isArchiveView()) {
+      this.mutateArchive((doc) => {
+        const at = now();
+        let touched = false;
+        for (const item of doc.todos) {
+          if (!ids.includes(item.id)) continue;
+          touched = true;
+          item.sent = [...(item.sent || []), { at, to, text: message.slice(0, 400) }].slice(-5);
+          item.updated = at;
+        }
+        return touched ? doc : null;
+      }, cx);
+      return;
+    }
     this.mutate((doc) => {
       const at = now();
       let touched = false;
@@ -1198,7 +1514,7 @@ export default class Todos extends View {
       return doc;
     }, cx, (failure) => {
       state.set_value(text);
-      this.notice = { text: `评论保存失败：${failure}`, tone: "danger" };
+      this.notice = { text: tr("评论保存失败：{error}", { error: failure }), tone: "danger" };
       cx.notify();
     });
   }
@@ -1250,7 +1566,7 @@ export default class Todos extends View {
 
   /** `[{ item, number }]` for the bar's list, numbered like the rows. */
   claimedEntries() {
-    const numbers = numbered(this.doc ? this.doc.todos : []);
+    const numbers = this.numbersOf(this.doc ? this.doc.todos : []);
     return this.claimedList().map((item) => ({ item, number: numbers.get(item.id) || 0 }));
   }
 
@@ -1266,7 +1582,7 @@ export default class Todos extends View {
     if (!list.length) return;
     for (const item of list) this.rememberConfirmed(item.id, item.done_at);
     this.claimedOpen = false;
-    this.notice = { text: `已确认完成 ${list.length} 项`, tone: "ok" };
+    this.notice = { text: tr("已确认完成 {n} 项", { n: list.length }), tone: "ok" };
     cx.notify();
   }
 
@@ -1293,7 +1609,7 @@ export default class Todos extends View {
       }
       return touched ? doc : null;
     }, cx);
-    this.notice = { text: `已退回 ${list.length} 项，状态改为待办`, tone: "ok" };
+    this.notice = { text: tr("已退回 {n} 项，状态改为待办", { n: list.length }), tone: "ok" };
     cx.notify();
   }
 
@@ -1389,7 +1705,7 @@ export default class Todos extends View {
         item.done_at = at;
         item.done_by = this.identityFor(entry.address);
         item.comments = [...(item.comments || []), {
-          at, by: "me", text: `经人工确认完成（agent ${name} 回合结束）`,
+          at, by: "me", text: tr("经人工确认完成（agent {name} 回合结束）", { name }),
         }].slice(-50);
         item.updated = at;
         // The person just confirmed it: it must not come back as an unconfirmed claim.
@@ -1398,7 +1714,7 @@ export default class Todos extends View {
       }
       return touched ? doc : null;
     }, cx);
-    this.notice = { text: `已确认完成 ${entries.length} 项`, tone: "ok" };
+    this.notice = { text: tr("已确认完成 {n} 项", { n: entries.length }), tone: "ok" };
     cx.notify();
   }
 
@@ -1446,12 +1762,12 @@ export default class Todos extends View {
         await this.writeGitignore(root);
         if (this.syncGit === next) {
           this.notice = {
-            text: next ? "已设为同步到 git：.herdr/ 可以提交了" : "已设为不入库：.herdr/.gitignore 会忽略整个文件夹",
+            text: next ? tr("已设为同步到 git：.herdr/ 可以提交了") : tr("已设为不入库：.herdr/.gitignore 会忽略整个文件夹"),
             tone: "ok",
           };
         }
       } catch (error) {
-        if (this.syncGit === next) this.notice = { text: `切换 git 同步失败：${messageOf(error)}`, tone: "danger" };
+        if (this.syncGit === next) this.notice = { text: tr("切换 git 同步失败：{error}", { error: messageOf(error) }), tone: "danger" };
       }
       cx.notify();
     });
@@ -1461,13 +1777,13 @@ export default class Todos extends View {
   copyProtocol(cx) {
     cx.spawn(async (cx) => {
       try {
-        const source = await readTextFile(`${appHome()}/${MOD_PREFIX}docs/schema.md`);
+        const source = await readTextFile(docsPath("schema.md"));
         const section = protocolSection(source);
-        if (!section) throw new Error("schema.md 里没有协议段");
+        if (!section) throw new Error(tr("schema.md 里没有协议段"));
         cx.write_to_clipboard(section);
-        this.notice = { text: "协议片段已复制", tone: "ok" };
+        this.notice = { text: tr("协议片段已复制"), tone: "ok" };
       } catch (error) {
-        this.notice = { text: `复制失败：${messageOf(error)}`, tone: "danger" };
+        this.notice = { text: tr("复制失败：{error}", { error: messageOf(error) }), tone: "danger" };
       }
       this.panel = null;
       cx.notify();
@@ -1484,7 +1800,7 @@ export default class Todos extends View {
       run("tab.new", args);
       this.panel = null;
     } catch (error) {
-      this.notice = { text: `打开失败：${messageOf(error)}`, tone: "danger" };
+      this.notice = { text: tr("打开失败：{error}", { error: messageOf(error) }), tone: "danger" };
     }
     cx.notify();
   }
@@ -1500,6 +1816,7 @@ export default class Todos extends View {
       if (this.selected.size) { this.selected.clear(); cx.stop_propagation(); cx.notify(); return; }
       if (this.editing) { this.finishEdit(cx); cx.stop_propagation(); return; }
       if (this.expanded) { this.closeDetail(cx); cx.stop_propagation(); return; }
+      if (this.isArchiveView()) { this.closeHistory(cx); cx.stop_propagation(); return; }
       return;
     }
     if (event.key === "f" && modifiers.platform) {

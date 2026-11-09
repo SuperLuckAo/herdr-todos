@@ -3,6 +3,7 @@
 import { agents, spaces, run, hc, knownAgents } from "herdr";
 
 import { text, PREFIX } from "./prefs.js";
+import { tr } from "../i18n/index.js";
 
 /**
  * The message from the plan: one line per todo with its inline `#number`,
@@ -16,15 +17,15 @@ export function composeMessage(root, project, items) {
       entry.item
         ? { item: entry.item, number: entry.number || index + 1 }
         : { item: entry, number: index + 1 });
-  const who = text(project) || text(root).split(/[\\/]/).filter(Boolean).pop() || "这个项目";
-  const lines = [`项目 ${who} 的待办，请逐条处理或先给方案：`];
+  const who = text(project) || text(root).split(/[\\/]/).filter(Boolean).pop() || tr("这个项目");
+  const lines = [tr("项目 {name} 的待办，请逐条处理或先给方案：", { name: who })];
   for (const { item, number } of list) {
     const facts = [item.priority || "p2"];
-    if (item.due) facts.push(`截止 ${item.due}`);
+    if (item.due) facts.push(tr("截止 {date}", { date: item.due }));
     lines.push(`- [ ] #${number} ${text(item.title)}（${facts.join("，")}）`);
   }
-  lines.push("待办文件：.herdr/todos.json（也可用 `todo` 命令：list/start/done/block）。");
-  lines.push("完成后请把对应条目 status 改为 done。");
+  lines.push(tr("待办文件：.herdr/todos.json（也可用 `todo` 命令：list/start/done/block）。"));
+  lines.push(tr("完成后请把对应条目 status 改为 done。"));
   return `${lines.join("\n")}\n`;
 }
 
@@ -34,7 +35,7 @@ export function composeMessage(root, project, items) {
  */
 export function appendNote(message, note) {
   const body = text(message), extra = text(note).trim();
-  return extra ? `${body}\n## 补充说明\n${extra}\n` : body;
+  return extra ? `${body}\n## ${tr("补充说明")}\n${extra}\n` : body;
 }
 
 export function activeSpace() {
@@ -70,7 +71,7 @@ export async function installedAgents(on = null) {
  */
 export async function startAgent(program, message) {
   const argv = program && Array.isArray(program.run) ? program.run : null;
-  if (!argv) throw new Error("这个 agent 没有启动命令");
+  if (!argv) throw new Error(tr("这个 agent 没有启动命令"));
   try {
     run("pane.split", { direction: "right", argv, task: message });
     return "split";
@@ -82,10 +83,10 @@ export async function startAgent(program, message) {
 
 /** `hc send <address> <text>`, no `--wait`: the send must not block the pane. */
 export async function sendTo(address, message) {
-  if (!address) throw new Error("没有目标 agent");
+  if (!address) throw new Error(tr("没有目标 agent"));
   const result = await hc(["send", address, message]);
   if (result && result.code !== 0) {
-    throw new Error(text(result.stderr) || text(result.stdout) || `hc send 退出码 ${result.code}`);
+    throw new Error(text(result.stderr) || text(result.stdout) || tr("hc send 退出码 {code}", { code: result.code }));
   }
   return address;
 }

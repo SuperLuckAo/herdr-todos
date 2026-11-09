@@ -7,7 +7,7 @@ import fs from "node:fs";
 
 import { EMPTY, identity, runInfo, commentList, STATUSES } from "../src/store/schema.js";
 import { parseDoc, normalize, serialize, serializeArchive, KEYS } from "../src/store/doc.js";
-import { groupAndSort, dueState, numbered, resolveRef, GROUP_STATUSES } from "../src/store/query.js";
+import { groupAndSort, dueState, numbered, resolveRef, GROUP_STATUSES, staleDoneIds } from "../src/store/query.js";
 import { archivedCopy, restoredCopy } from "../src/store/archive.js";
 
 const fixture = fs.readFileSync(new URL("./fixture.json", import.meta.url), "utf8");
@@ -121,4 +121,19 @@ test("归档副本补 archived_*，恢复清完成与归档标记但保留历史
   assert.equal(restored.done_at, null);
   assert.equal(restored.archived_at, null);
   assert.equal(restored.comments[0].text, "留一条");
+});
+
+test("staleDoneIds 只挑完成超过 KEEP_DONE_DAYS 的条目", () => {
+  const now = Date.parse("2026-11-09T00:00:00.000Z");
+  const old = new Date(now - 8 * 86400000).toISOString();
+  const fresh = new Date(now - 6 * 86400000).toISOString();
+  const todos = [
+    { id: "a", status: "done", done_at: old },
+    { id: "b", status: "done", done_at: fresh },
+    { id: "c", status: "todo", done_at: old },
+    { id: "d", status: "done", done_at: null },
+    { id: "e", status: "done", done_at: "not-a-date" },
+  ];
+  assert.deepEqual(staleDoneIds(todos, now), ["a"]);
+  assert.deepEqual(staleDoneIds(todos, now, 30), []);
 });
