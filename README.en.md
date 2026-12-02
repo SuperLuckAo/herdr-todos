@@ -15,10 +15,16 @@ agents read and write the same file. The archive is a separate `.herdr/archive.j
 - Bilingual: the pane and the CLI both speak Chinese and English (pane: gear → Language; CLI: `TODO_LANG=en` or
   `--lang en`).
 
+## Requirements
+
+- **macOS / Linux**: the CLI takes a write lock with `fcntl.flock` (`cli/todo/io.py`), so it does not run on Windows.
+- **Python ≥ 3.9**: the `todo` CLI, standard library only — no third-party dependency.
+- **Node ≥ 20**: the pane mod (the CLI does not need Node).
+
 ## Install
 
 ```bash
-git clone <this repo> && cd herdr-todos
+git clone https://github.com/SuperLuckAo/herdr-todos.git && cd herdr-todos
 scripts/install.sh            # copy a real directory (Herdr does not follow symlinks for svg assets)
 scripts/install.sh --name x   # install under another mod name (rewrites the mods/todos/ prefix)
 ```
@@ -39,19 +45,21 @@ Then open the Todos pane in Herdr.app (`⌘⇧T`); the pane and the CLI read the
 
 ```
 todo init [--git]                            # initialize (idempotent); --git tracks it in git
-todo list [--json] [--status doing] [--due today|overdue]
+todo list [--json] [--status doing] [--due today|overdue] [--tag x] [--search text]
 todo add "title" [--p0|--p1|--p2|--p3] [--due 2026-11-10] [--tag x] [--note text]
 todo start|done|block|todo <n|id>...
+todo edit <n|id>... [--title title] [--p0|--p1|--p2|--p3] [--due YYYY-MM-DD|none] [--tag x] [--owner name]
 todo done <n|id>... [--no-run] [--address/--session/--model/--provider/--cost/--branch/--commit]
 todo due <n|id> <YYYY-MM-DD|none>
 todo note <n|id> [text]
 todo comment <n|id> "text" [--by me|agent:x]
+todo comment <n|id> --rm --index N           # delete one comment by position (0-based)
 todo archive <n|id>...                       # archive: move to .herdr/archive.json
 todo archive-add "title" [--note text] [--by agent:x]   # ad-hoc task straight into the archive
 todo restore <n|id>...                       # back to the backlog
-todo archived [--json]                       # list archived (newest first)
+todo archived [--json] [--prune N|--keep N]  # --prune drops entries older than N days, --keep keeps the newest N
 todo gc [--days N]                           # archive items done more than N days ago (default 7)
-todo rm <n|id>...
+todo rm <n|id>...                            # archives by default (restore undoes it); --hard deletes
 todo send <n|id>... [--to <agent>]
 todo agents [--write]                        # print / append the AGENTS.md protocol snippet
 ```
@@ -84,25 +92,28 @@ Data files:
 
 ## Layout
 
-See [docs/en/architecture.md](docs/en/architecture.md) for the full tree and the single-write flow.
-`store/` never imports `ui/`, `ui/` never touches files, and `cli/todo/` is the isomorphic twin of `src/store/`.
+The runtime mod is the folder `mods/todos/` — that is what `scripts/install.sh` copies into
+`~/.config/herdr-app/mods/todos`. See [docs/en/architecture.md](docs/en/architecture.md) for the full tree and the
+single-write flow. `store/` never imports `ui/`, `ui/` never touches files, and `cli/todo/` is the isomorphic twin of
+`mods/todos/src/store/`.
 
 ## Development
 
 ```bash
-npm run check        # all gates: mod load + render + CLI + byte parity
+npm run check        # all gates: mod load + render + CLI + byte parity + i18n keys
 npm test             # data-layer unit tests (node --test; Herdr need not be running)
 
-herdr-app check .    # load the mod and render once
+herdr-app check mods/todos    # load the mod and render once
 scripts/check-render # send dialog, expanded detail, archive view, selection bar
 scripts/check-cli    # CLI: init/add/comment/archive/archive-add/archived/restore + field assertions
 scripts/check-parity # the same fixture must serialize byte-identically in both implementations
+scripts/check-i18n   # every Chinese source string of CLI and pane is in its table, placeholders match
 scripts/check-wiring.sh  # whether local layouts still mount the todos pane
 ```
 
 ## Known limits
 
-- Resource paths are the literal `mods/todos/...`, defined once in `src/paths.js`. Installing under another name is
+- Resource paths are the literal `mods/todos/...`, defined once in `mods/todos/src/paths.js`. Installing under another name is
   handled by `scripts/install.sh --name`.
 - Projects on a remote space: the pane is read-only (`writeTextFile` has no remote argument); write from the local
   machine.

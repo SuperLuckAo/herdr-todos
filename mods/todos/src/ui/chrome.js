@@ -51,7 +51,7 @@ export function bars(view, t, cx) {
     rows.push(h_flex().id("todos-notice").flex_none().mx(SIDE).mb(4).px(12).py(9).gap(8).items_center().rounded(8)
       .bg(view.notice.tone === "ok" ? t.raised : t.selected)
       .child(div().flex_1().min_w_0().text_size(12)
-        .text_color(view.notice.tone === "ok" ? t.muted : danger(t)).child(view.notice.text))
+        .text_color(view.notice.tone === "ok" ? t.muted : danger(t)).child(view.noticeText()))
       .child(div().flex_none().w(18).h(18).flex().items_center().justify_center().rounded(6)
         .text_size(12).text_color(t.muted).cursor_pointer()
         .hover((s) => s.bg(t.hover).text_color(t.foreground))

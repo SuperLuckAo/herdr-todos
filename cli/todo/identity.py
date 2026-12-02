@@ -5,6 +5,7 @@ import re
 import subprocess
 
 from .errors import TodoError
+from .i18n import t
 from .schema import identity, run_info, text
 
 AGENT_MARKERS = ("PI_SESSION_ID", "PI_CODING_AGENT", "CLAUDECODE", "CODEX_SANDBOX", "CURSOR_TRACE_ID", "OPENCODE")

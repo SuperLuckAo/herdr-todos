@@ -1,9 +1,9 @@
 // 面板主体容器：新建视图、空态、错误条与滚动列表的外框。
 
 import { div, svg } from "gpui-kit";
-import { v_flex, h_flex, Input, Textarea } from "gpui-base";
+import { v_flex, h_flex, Input } from "gpui-base";
 import { PRIORITY_CHOICES, SIDE, accent, danger, onAccent } from "./theme.js";
-import { button, chip, inputFrame, priorityChip, rowLabel, textareaFrame } from "./primitives.js";
+import { button, chip, inputFrame, isEnterKey, isSubmitChord, noteEditor, priorityChip, rowLabel } from "./primitives.js";
 import { list } from "./list.js";
 import { tr } from "../i18n/index.js";
 
@@ -21,6 +21,9 @@ export function createView(view, t, cx) {
       if (event.key === "escape") {
         cx.stop_propagation();
         view.cancelCreate(cx);
+      } else if (isEnterKey(event) && isSubmitChord(event)) {
+        cx.stop_propagation();
+        view.commitCreate(cx);
       }
     })
     // scrolling part
@@ -31,7 +34,8 @@ export function createView(view, t, cx) {
         .on_mouse_down("left", (_event, cx) => { cx.stop_propagation(); form.title.focus(); })
         .child(Input.new(form.title).h(34).text_size(15).text_color(t.foreground)))
       // details
-      .child(textareaFrame(form.note, t, { focused: view.isFocused("create.note"), min: 140, size: 13, grow: true }))
+      .child(noteEditor(form.note, t, { id: "todos-create-note", focused: view.isFocused("create.note"), min: 140, size: 13, grow: true, expand: (_event, cx) => view.expandNote("create", "", form.note.value(), cx) }))
+      .child(div().flex_none().text_size(11).text_color(t.dim).child(tr("备注：详细需求、验收标准…")))
       // priority
       .child(props(tr("优先级"), PRIORITY_CHOICES.map((priority) =>
         priorityChip(`todos-create-priority-${priority}`, priority, form.priority === priority, t,
@@ -53,7 +57,7 @@ export function createView(view, t, cx) {
     // fixed footer
     .child(h_flex().flex_none().gap(8).items_center().px(SIDE + 2).pt(12).pb(12)
       .border_t(1).border_color(t.border)
-      .child(div().flex_1().min_w_0().text_size(11).text_color(t.dim).child(tr("⌘Enter 创建 · Esc 取消")))
+      .child(div().flex_1().min_w_0().text_size(11).text_color(t.dim).child(tr("⌘Enter 创建 · Enter 换行 · Esc 取消")))
       .child(button("todos-create-cancel", tr("取消"), t, (_event, cx) => view.cancelCreate(cx), { h: 34, px: 18 }))
       .child(button("todos-create-submit", tr("创建"), t, (_event, cx) => view.commitCreate(cx),
         { primary: true, h: 34, px: 22, disabled: !canSubmit })));

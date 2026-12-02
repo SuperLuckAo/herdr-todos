@@ -7,19 +7,20 @@ import sys
 from .errors import TodoError
 from .schema import ARCHIVE_KEYS, COMMENT_LIMIT, KEEP_DONE_DAYS, PRIORITIES, SENT_LIMIT, STATUSES, due_state, is_object, new_id, now_iso, text
 from .doc import canonical
-from .query import numbered_refs, ordered_with_refs, stale_done_ids
+from .query import numbered_refs, ordered_with_refs, stale_archive_ids, stale_done_ids, surplus_archive_ids
 from .paths import archive_path, find_todo_path, require_path
 from .identity import collect_run, whoami
 from .i18n import t
 from .io import locked, locked_many, mutate, read_doc, write_doc
 from .render import describe, emit_json, item_json, parse_due_arg, resolve_many
 from . import i18n as _i18n
-from .templates import protocol_snippet, readme_template, write_gitignore
+from .templates import protocol_heading, protocol_snippet, readme_template, write_gitignore
 
 def cmd_agents(args):
+    heading = protocol_heading(_i18n.LANG)
     snippet = protocol_snippet(_i18n.LANG)
     if not snippet:
-        raise TodoError(t("协议片段缺失（README 模板里找不到「## 项目待办」）"), 2)
+        raise TodoError(t("协议片段缺失（README 模板里找不到「{heading}」）", heading=heading), 2)
     if not args.write:
         sys.stdout.write(snippet)
         return 0
@@ -33,8 +34,8 @@ def cmd_agents(args):
                 existing = stream.read()
         except OSError as error:
             raise TodoError(t("读取失败：{error}", error=error), 2)
-    if "## 项目待办" in existing:
-        print(t("{target} 已有「## 项目待办」段，未改动", target=target))
+    if heading in existing:
+        print(t("{target} 已有「{heading}」段，未改动", target=target, heading=heading))
         return 0
     body = (existing.rstrip() + "\n\n" if existing.strip() else "") + snippet
     try:
@@ -92,16 +93,22 @@ def cmd_list(args):
     due_filter = args.due
     if due_filter not in (None, "today", "overdue", "soon", "none"):
         raise TodoError(t("--due 只能是 today / overdue / soon / none"), 1)
+    tags = [tag.strip() for tag in (args.tag or []) if tag.strip()]
+    query = (args.search or "").strip().lower()
 
     def keep(item):
         if wanted and item.get("status") not in wanted:
             return False
-        if due_filter:
-            state = due_state(item.get("due"))
-            if due_filter == "none":
-                return state is None
-            return state == due_filter
-        return True
+        if tags and not set(tags) & set(item.get("tags") or []):
+            return False
+        if query and query not in f"{item.get('title', '')} {item.get('note') or ''}".lower():
+            return False
+        if not due_filter:
+            return True
+        state = due_state(item.get("due"))
+        if due_filter == "none":
+            return state is None
+        return state == due_filter
 
     rows = [(ref, item) for ref, item in ordered_with_refs(doc["todos"]) if keep(item)]
     if args.json:
@@ -201,6 +208,10 @@ def cmd_status(args, status):
     return _set_status(path, args.refs, status, args.json, by=by, run=run)
 
 def cmd_rm(args):
+    """`--hard` deletes for real; the default archives (undo with `todo restore`)."""
+    if not args.hard:
+        return cmd_archive(args)
+
     def change(doc):
         resolved = resolve_many(doc["todos"], args.refs)
         doomed = {id(item) for _ref, item in resolved}
@@ -236,6 +247,49 @@ def cmd_due(args):
             print(t("{ref} due → {value}  {title}", ref=ref, value=value or "none", title=item["title"]))
     return 0
 
+def edited_fields(args):
+    """Only the fields the caller passed; `--tag` replaces the whole tag set."""
+    fields = {}
+    if args.title is not None:
+        title = args.title.strip()
+        if not title:
+            raise TodoError(t("标题不能为空"), 1)
+        fields["title"] = title
+    for priority in PRIORITIES:
+        if getattr(args, priority):
+            fields["priority"] = priority
+            break
+    if args.due is not None:
+        fields["due"] = parse_due_arg(args.due)
+    if args.tag is not None:
+        fields["tags"] = [tag.strip() for tag in args.tag if tag.strip()]
+    if args.owner is not None:
+        fields["owner"] = args.owner.strip() or None
+    return fields
+
+def cmd_edit(args):
+    """Rewrites the given fields only: `created`, `run`, `done_*` and comments stay."""
+    fields = edited_fields(args)
+    if not fields:
+        raise TodoError(t("至少要改一个字段（--title / --p0..--p3 / --due / --tag / --owner）"), 1)
+
+    def change(doc):
+        resolved = resolve_many(doc["todos"], args.refs)
+        stamp = now_iso()
+        for _ref, item in resolved:
+            item.update(fields)
+            item["updated"] = stamp
+        return resolved
+
+    path = require_path()
+    _doc, touched = mutate(path, change)
+    if args.json:
+        emit_json({"ok": True, "path": path, "items": [item_json(item, ref) for ref, item in touched]})
+    else:
+        for ref, item in touched:
+            print(t("{ref} 已修改  {title}", ref=ref, title=item["title"]))
+    return 0
+
 def cmd_note(args):
     note = " ".join(args.text or [])
 
@@ -257,6 +311,19 @@ def cmd_note(args):
     return 0
 
 def cmd_comment(args):
+    """Appends a comment; `--rm --index N` deletes the one at that position.
+
+    An out-of-range index is a hard error here on purpose: the panel's deleteComment
+    returns null and ignores it, the CLI must not report a deletion that never happened.
+    """
+    if args.rm or args.index is not None:
+        if any(text.strip() for text in args.text or []):
+            raise TodoError(t("--rm 不能再给评论文本"), 1)
+        if not args.rm:
+            raise TodoError(t("--index 只能配合 --rm 使用"), 1)
+        if args.index is None:
+            raise TodoError(t("--rm 需要 --index N（评论位置从 0 开始）"), 1)
+        return remove_comment(args)
     body = " ".join(args.text or []).strip()
     if not body:
         raise TodoError(t("评论内容不能为空"), 1)
@@ -279,6 +346,30 @@ def cmd_comment(args):
     else:
         for ref, item in touched:
             print(t("{ref} 已追加评论（{count} 条）  {title}", ref=ref, count=len(item.get("comments") or []), title=item["title"]))
+    return 0
+
+def remove_comment(args):
+    """Drops the comment at `args.index` (0-based) by its position in `comments`."""
+    def change(doc):
+        resolved = resolve_many(doc["todos"], [args.ref])
+        stamp = now_iso()
+        for _ref, item in resolved:
+            comments = item.get("comments") or []
+            if not 0 <= args.index < len(comments):
+                raise TodoError(t("评论位置越界：{index}（当前 {count} 条，从 0 开始）",
+                                  index=args.index, count=len(comments)), 1)
+            item["comments"] = [entry for position, entry in enumerate(comments) if position != args.index]
+            item["updated"] = stamp
+        return resolved
+
+    path = require_path()
+    _doc, touched = mutate(path, change)
+    if args.json:
+        emit_json({"ok": True, "path": path, "items": [item_json(item, ref) for ref, item in touched]})
+    else:
+        for ref, item in touched:
+            print(t("{ref} 已删除评论 {index}（剩 {count} 条）  {title}", ref=ref, index=args.index,
+                    count=len(item.get("comments") or []), title=item["title"]))
     return 0
 
 def move_items(todo_file, ids, direction, by):
@@ -425,22 +516,26 @@ def cmd_restore(args):
 def cmd_archived(args):
     path = require_path()
     arch = archive_path(path)
-    if os.path.isfile(arch):
-        _source, doc = read_doc(arch)
-        refs = numbered_refs(doc["todos"])
-        items = sorted((item for item in doc["todos"] if is_object(item)),
-                      key=lambda item: text(item.get("archived_at")), reverse=True)
-    else:
-        doc, refs, items = {"project": "", "updated": "", "todos": []}, {}, []
+    reject_negative_pruning(args)
+    wants_prune = args.prune is not None or args.keep is not None
+    if wants_prune and not os.path.isfile(arch):
+        raise TodoError(t("还没有归档文件（.herdr/archive.json）"), 1)
+    removed = prune_archive(arch, args) if wants_prune else 0
+    doc, refs, items = read_archive(arch)
     rows = [(refs.get(item.get("id"), "#?"), item) for item in items]
     if args.json:
-        emit_json({
+        payload = {
             "schema": 1,
             "project": text(doc.get("project")),
             "updated": text(doc.get("updated")),
             "todos": [item_json(item, ref) for ref, item in rows],
-        })
+        }
+        if wants_prune:
+            payload["removed"] = removed
+        emit_json(payload)
         return 0
+    if wants_prune:
+        print(t("已从归档删除 {removed} 条", removed=removed))
     print(t("项目 {project} · 已归档 {count} 条", project=text(doc.get("project")) or t("（未命名）"), count=len(rows))
           + (f" · {t('更新')} {text(doc.get('updated'))}" if text(doc.get("updated")) else ""))
     if not rows:
@@ -449,6 +544,49 @@ def cmd_archived(args):
     for ref, item in rows:
         print(describe(item, ref))
     return 0
+
+def read_archive(arch_file):
+    """`(doc, refs, items)`: the archive newest-first, or an empty shell if absent."""
+    if not os.path.isfile(arch_file):
+        return {"project": "", "updated": "", "todos": []}, {}, []
+    _source, doc = read_doc(arch_file)
+    refs = numbered_refs(doc["todos"])
+    items = sorted((item for item in doc["todos"] if is_object(item)),
+                   key=lambda item: text(item.get("archived_at")), reverse=True)
+    return doc, refs, items
+
+def reject_negative_pruning(args):
+    """`--prune -1` / `--keep -5` would compute a cutoff in the future and wipe the
+    whole archive, so a negative count is an argument error rather than a no-op.
+    """
+    for flag in ("prune", "keep"):
+        value = getattr(args, flag, None)
+        if value is not None and value < 0:
+            raise TodoError(t("--{flag} 不能是负数：{value}", flag=flag, value=value), 1)
+
+
+def prune_archive(arch_file, args):
+    """Removes archived entries by age (`--prune N` days) or count (`--keep N`).
+
+    Reads once first: a `--prune 30` that has nothing to drop must not rewrite the
+    file (a new `updated` alone would make the panel reload for nothing).
+    """
+    if not doomed_archive_ids(read_archive(arch_file)[0], args):
+        return 0
+
+    def change(doc):
+        doomed = doomed_archive_ids(doc, args)
+        doc["todos"] = [item for item in doc["todos"] if item.get("id") not in doomed]
+        return len(doomed)
+
+    _doc, removed = mutate(arch_file, change, ARCHIVE_KEYS)
+    return removed
+
+def doomed_archive_ids(doc, args):
+    """Ids the caller asked to drop (`--prune` and `--keep` are exclusive)."""
+    if args.prune is not None:
+        return set(stale_archive_ids(doc["todos"], days=args.prune))
+    return set(surplus_archive_ids(doc["todos"], args.keep))
 
 def cmd_gc(args):
     """Moves done items older than `--days` (default KEEP_DONE_DAYS) to the archive."""
@@ -473,12 +611,14 @@ def cmd_gc(args):
     return 0
 
 def build_message(doc, rows):
-    lines = [f"项目 {doc['project'] or '(未命名)'} 的待办，请逐条处理或先给方案："]
+    lines = [t("项目 {project} 的待办，请逐条处理或先给方案：", project=doc["project"] or t("（未命名）"))]
     for ref, item in rows:
-        suffix = f"（{item['priority'] or 'p2'}，截止 {item['due']}）" if item.get("due") else f"（{item['priority'] or 'p2'}）"
+        priority = item["priority"] or "p2"
+        suffix = (t("（{priority}，截止 {due}）", priority=priority, due=item["due"]) if item.get("due")
+                  else t("（{priority}）", priority=priority))
         lines.append(f"- [ ] {ref} {item['title']}{suffix}")
-    lines.append("待办文件：.herdr/todos.json（也可用 `todo` 命令：list/start/done/block）。")
-    lines.append("完成后请把对应条目 status 改为 done。")
+    lines.append(t("待办文件：.herdr/todos.json（也可用 `todo` 命令：list/start/done/block）。"))
+    lines.append(t("完成后请把对应条目 status 改为 done。"))
     return "\n".join(lines) + "\n"
 
 def cmd_send(args):

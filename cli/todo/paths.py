@@ -4,6 +4,7 @@ import os
 import subprocess
 
 from .errors import TodoError
+from .i18n import t
 
 TODOS_REL = os.path.join(".herdr", "todos.json")
 
@@ -60,7 +61,7 @@ def require_path(cwd=None):
         raise TodoError(
             t("找不到待办文件（已从当前目录向上查找，并尝试 git 顶层）\n"
               "先执行：todo init"),
-            1,
+            2,
         )
     return path
 

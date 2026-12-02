@@ -26,19 +26,9 @@ export function langPref() {
   return stored === "zh" || stored === "en" ? stored : "auto";
 }
 
-// An overlay (the send dialog) is its own window and cannot rely on reading the
-// same preference: the pane passes what it is showing, and this wins.
-let forced = null;
-
-/** Forces the language for this module instance (`null` clears the override). */
-export function useLang(value) {
-  forced = value === "zh" || value === "en" ? value : null;
-  return forced;
-}
-
-/** The language actually rendered: the override, the stored choice, else system. */
+/** The stored choice, the system language, or the explicit override: the panel
+ *  always renders from this, never from another window's wish. */
 export function currentLang() {
-  if (forced) return forced;
   const stored = langPref();
   return stored === "auto" ? systemLang() : stored;
 }
@@ -61,10 +51,26 @@ export function format(source, params) {
 }
 
 /**
+ * Translates one source string into `lang` (`zh` renders the source itself).
+ * Pure: a window that must render another language calls this instead of
+ * changing something global, so it cannot leak into the pane behind it.
+ */
+export function translate(lang, source, params) {
+  return format(lang === "en" ? (EN[source] ?? source) : source, params);
+}
+
+/** A translator bound to one language: `makeTr("en")("归档")` → `"Archive"`.
+ *  The send dialog gets its language from the pane that opened it, because the
+ *  overlay must not rely on reading the same preference. */
+export function makeTr(lang) {
+  const fixed = lang === "en" ? "en" : "zh";
+  return (source, params) => translate(fixed, source, params);
+}
+
+/**
  * Translates one source string (Chinese by default). `tr("已归档 {n} 项", {n: 3})`
  * returns the English body with the placeholder filled when lang is `en`.
  */
 export function tr(source, params) {
-  const english = currentLang() === "en";
-  return format(english ? (EN[source] ?? source) : source, params);
+  return translate(currentLang(), source, params);
 }

@@ -1,0 +1,90 @@
+#!/bin/bash
+# 词条自检：CLI（cli/todo/*.py 的 `t(...)`）与面板（mods/todos/src/**/*.js 的 `tr("...")` / `.say("...")`）里出现的每个
+# 中文源串都必须在对应词表（cli/todo/i18n.py 的 EN、mods/todos/src/i18n/en.js 的 EN）里，且两侧
+# `{占位符}` 集合与源串一致——防止抄错后英文输出静默回落中文。
+# 已知盲区：带插值的模板字符串（`tr(`...${x}`)`）无法静态取键，只计数并打印，供回归观测。
+# 用法：scripts/check-i18n
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(dirname "$HERE")"
+
+python3 - "$ROOT" <<'PY'
+import ast
+import json
+import pathlib
+import re
+import subprocess
+import sys
+
+ROOT = pathlib.Path(sys.argv[1])
+PLACEHOLDER = re.compile(r"\{(\w+)\}")
+TR_LITERAL = re.compile(r"""\btr\(\s*(["'`])((?:(?!\1|\$\{).)*?)\1""")
+# `this.say("源串")` is the panel's notice channel and goes through the same table,
+# so a missing key there falls back to Chinese just like a missing `tr` key.
+SAY_LITERAL = re.compile(r"""\.say\(\s*(["'`])((?:(?!\1|\$\{).)*?)\1""")
+TR_CALL = re.compile(r"\btr\(|\.say\(")
+
+failures = []
+
+def placeholders(source):
+    return set(PLACEHOLDER.findall(source))
+
+def check_placeholders(table, origin):
+    """English must use exactly the placeholders the Chinese source declares."""
+    for source, translated in table.items():
+        if placeholders(source) != set(PLACEHOLDER.findall(translated)):
+            failures.append(f"{origin} 占位符不一致：{source!r} -> {translated!r}")
+
+def check_cli():
+    sys.path.insert(0, str(ROOT))
+    from cli.todo.i18n import EN
+    checked = 0
+    for path in sorted((ROOT / "cli" / "todo").glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "t"):
+                continue
+            if not node.args:
+                continue
+            first = node.args[0]
+            where = f"{path.relative_to(ROOT)}:{first.lineno}"
+            if not (isinstance(first, ast.Constant) and isinstance(first.value, str)):
+                failures.append(f"{where} t() 的首参不是字符串常量，无法静态取键")
+                continue
+            checked += 1
+            if first.value not in EN:
+                failures.append(f"{where} 缺词条：{first.value!r}")
+    check_placeholders(EN, "cli/todo/i18n.py")
+    return checked
+
+def load_js_table():
+    script = 'import("./mods/todos/src/i18n/en.js").then((m) => process.stdout.write(JSON.stringify(m.EN)))'
+    result = subprocess.run(["node", "-e", script], cwd=ROOT, capture_output=True, text=True, check=True)
+    return json.loads(result.stdout)
+
+def check_panel():
+    table = load_js_table()
+    checked = calls = 0
+    for path in sorted((ROOT / "mods" / "todos" / "src").rglob("*.js")):
+        text = path.read_text(encoding="utf-8")
+        calls += len(TR_CALL.findall(text))
+        for pattern in (TR_LITERAL, SAY_LITERAL):
+            for match in pattern.finditer(text):
+                checked += 1
+                source = match.group(2)
+                if source not in table:
+                    line = text.count("\n", 0, match.start()) + 1
+                    failures.append(f"{path.relative_to(ROOT)}:{line} 缺词条：{source!r}")
+    check_placeholders(table, "mods/todos/src/i18n/en.js")
+    return checked, calls - checked
+
+cli_keys = check_cli()
+js_keys, js_uncaught = check_panel()
+
+if failures:
+    for line in failures:
+        print(f"FAIL {line}")
+    sys.exit(1)
+print(f"PASS 词条对齐：CLI {cli_keys} 处 / 面板 {js_keys} 处；未静态取键的 tr()/say() {js_uncaught} 处")
+PY

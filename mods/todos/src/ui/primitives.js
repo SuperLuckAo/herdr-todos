@@ -1,7 +1,7 @@
 // 基础控件：按钮、图标按钮、chip、优先级 chip、pill、标签、输入框外框。
 
 import { div, svg } from "gpui-kit";
-import { v_flex, h_flex, Input, Textarea } from "gpui-base";
+import { v_flex, h_flex, Input, Textarea, Editor } from "gpui-base";
 import { accent, danger, onAccent } from "./theme.js";
 
 /** A button: primary (accent fill), outline (default) or danger. */
@@ -69,20 +69,89 @@ export function rowLabel(text, t, width = 44) {
 }
 
 /** Text input frame: 32 high, rounded 8, accent border while focused. */
+/**
+ * The one single-line field: 标题 / 截止 / 标签 / 搜索 / 评论 (the last one is a
+ * one-line box on purpose — Enter sends it). `id` names the box for the probes;
+ * a multi-line draft belongs in `noteEditor` instead.
+ */
 export function inputFrame(state, t, options = {}) {
   const focused = Boolean(options.focused);
   return div().flex_1().min_w(0).h(options.h || 32).px(10).flex().items_center().rounded(8)
     .border_1().border_color(focused ? accent(t) : t.border).bg(t.raised).cursor_text()
+    .when(Boolean(options.id), (el) => el.id(options.id))
     // The press belongs to the input: it must not take the keyboard back to the pane.
     .on_mouse_down("left", (_event, cx) => cx.stop_propagation())
     .child(Input.new(state).h_full().text_size(options.size || 12).text_color(t.foreground));
 }
 
-/** Textarea frame: at least `min` high, rounded 8, accent border while focused. */
-export function textareaFrame(state, t, options = {}) {
+export function isEnterKey(event) {
+  return event?.key === "enter" || event?.key === "return";
+}
+
+/**
+ * The comment box: one row at rest, growing to three rows when the text wraps
+ * (a 回填 from the ⤢ window can be long). It is a `Textarea`, not an `Input`, so
+ * the text is not squeezed into one scrolling line; Enter still sends it (the
+ * state's `submit`), which is why it is not `noteEditor` either.
+ */
+export function commentField(state, t, options = {}) {
   const focused = Boolean(options.focused);
-  return div().min_w(0).min_h(options.min || 120).when(Boolean(options.grow), (el) => el.flex_1()).px(10).py(8).rounded(8)
+  return div().flex_1().min_w(0).min_h(32).px(10).py(6).rounded(8)
     .border_1().border_color(focused ? accent(t) : t.border).bg(t.raised)
+    .when(Boolean(options.id), (el) => el.id(options.id))
     .on_mouse_down("left", (_event, cx) => cx.stop_propagation())
-    .child(Textarea.new(state).h_full().text_size(options.size || 13).line_height(1.4).text_color(t.foreground));
+    .child(Textarea.new(state).text_size(options.size || 12).text_color(t.foreground));
+}
+
+/**
+ * The chord that submits a draft: ⌘ on macOS, Ctrl elsewhere. `secondary` is how
+ * a submit event reports "a modifier was held" — `InputEvent` has no `modifiers`
+ * (only a key event has), so a submit event must be read this way too.
+ */
+export function isSubmitChord(event) {
+  const modifiers = event?.modifiers ?? {};
+  return Boolean(modifiers.platform || modifiers.control || event?.secondary);
+}
+
+/**
+ * Wires ⌘/Ctrl+Enter on a multi-line state. It belongs where the state is made,
+ * not in render: `Editor` eats `cmd-enter` itself and reports it as a `submit`
+ * event, so the container around it never sees that chord (Ctrl+Enter does
+ * bubble, and the container keeps its own check — the commits are idempotent).
+ */
+export function bindSubmit(state, submit) {
+  state.on("submit", (event, cx) => { if (isSubmitChord(event)) submit(cx); });
+}
+
+/**
+ * The ⤢ corner of a note box: it hands the same draft to a window big enough to
+ * write in. Its id is `<options.id>-expand`, so it sits next to the box it opens.
+ */
+function expandHandle(options, t) {
+  return div().id(`${options.id}-expand`).absolute().top(4).right(4).w(20).h(20)
+    .flex().items_center().justify_center().rounded(4).text_size(12).line_height(1)
+    .text_color(t.dim).bg(t.raised).border_1().border_color(t.border).cursor_pointer()
+    .hover((s) => s.text_color(t.foreground).border_color(accent(t)))
+    .on_click((event, cx) => options.expand(event, cx))
+    .child("⤢");
+}
+
+/**
+ * The note editor: the one multi-line control the pane uses (新建备注 / 详情备注).
+ * `Editor` is what makes Enter a newline — a `Textarea` submits on Enter — so
+ * submitting is ⌘/Ctrl+Enter (`bindSubmit`), never Enter. (The 评论 box is a
+ * one-line `inputFrame` instead: it sends on Enter.)
+ * The editor cannot grow by itself: `min` is the height, and `grow` only lets the
+ * box take the space left over. `expand` (a click handler, with `id`) adds the
+ * ⤢ button floating over the top-right corner.
+ */
+export function noteEditor(state, t, options = {}) {
+  const focused = Boolean(options.focused);
+  const expandable = typeof options.expand === "function" && Boolean(options.id);
+  return div().relative().min_w(0).h(options.min || 120).when(Boolean(options.grow), (el) => el.flex_1())
+    .px(10).py(8).rounded(8).border_1().border_color(focused ? accent(t) : t.border).bg(t.raised)
+    .when(Boolean(options.id), (el) => el.id(options.id))
+    .on_mouse_down("left", (_event, cx) => cx.stop_propagation())
+    .when(expandable, (el) => el.child(expandHandle(options, t)))
+    .child(Editor.new(state).h_full().text_size(options.size || 13).text_color(t.foreground));
 }

@@ -19,6 +19,8 @@ jobs:
         run: node --test tests/*.test.mjs
       - name: CLI 全链路
         run: scripts/check-cli
+      - name: 词条对齐
+        run: scripts/check-i18n
       - name: 两套实现字节一致
         run: scripts/check-parity
       - name: 无 GUI 渲染

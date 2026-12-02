@@ -13,10 +13,16 @@ Herdr 的**待办面板**（mod）+ **`todo` CLI**：每个项目一份 `.herdr/
 
 English: [README.en.md](README.en.md) · [docs/en/](docs/en/)。
 
+## 要求
+
+- **macOS / Linux**：CLI 用 `fcntl.flock` 给写操作加锁（`cli/todo/io.py`），Windows 上跑不了。
+- **Python ≥ 3.9**：`todo` CLI，只用标准库，没有第三方依赖。
+- **Node ≥ 20**：面板 mod（CLI 不需要 Node）。
+
 ## 安装
 
 ```bash
-git clone <repo> herdr-todos && cd herdr-todos
+git clone https://github.com/SuperLuckAo/herdr-todos.git && cd herdr-todos
 
 # 默认：复制一份真实目录（Herdr 不跟随软链加载 svg 资源，图标会全空白）
 ./scripts/install.sh --cli
@@ -51,19 +57,21 @@ todo agents --write  # 把「## 项目待办」协议片段追加到项目 AGENT
 
 ```
 todo init [--git]                            # 初始化（幂等）；--git 表示随项目入库
-todo list [--json] [--status doing] [--due today|overdue]
+todo list [--json] [--status doing] [--due today|overdue] [--tag x] [--search 文本]
 todo add "标题" [--p0|--p1|--p2|--p3] [--due 2026-11-10] [--tag x] [--note 文本]
 todo start|done|block|todo <序号|id>...
+todo edit <序号|id>... [--title 标题] [--p0|--p1|--p2|--p3] [--due YYYY-MM-DD|none] [--tag x] [--owner 名字]
 todo done <序号|id>... [--no-run] [--address/--session/--model/--provider/--cost/--branch/--commit]
 todo due <序号|id> <YYYY-MM-DD|none>
 todo note <序号|id> [文本]
 todo comment <序号|id> "文本" [--by me|agent:x]
+todo comment <序号|id> --rm --index N        # 按位置删一条评论（从 0 开始）
 todo archive <序号|id>...                    # 归档：移到 .herdr/archive.json
 todo archive-add "标题" [--note 文本] [--by agent:x]   # 临时任务（从未进待办）直接写进归档
 todo restore <序号|id>...                    # 恢复为 todo
-todo archived [--json]                       # 列出已归档（新归档在前）
+todo archived [--json] [--prune N|--keep N]  # 列出已归档；--prune 删超过 N 天的，--keep 只留最近 N 条
 todo gc [--days N]                           # 把完成超过 N 天（默认 7）的条目归档
-todo rm <序号|id>...
+todo rm <序号|id>...                         # 默认归档（可 restore），加 --hard 才真删
 todo send <序号|id>... [--to <agent>]
 todo agents [--write]                        # 打印 / 追加 AGENTS.md 协议片段
 ```
@@ -99,21 +107,25 @@ todo agents [--write]                        # 打印 / 追加 AGENTS.md 协议�
 ## 目录
 
 ```
-mod.json          Herdr 的面板清单（place/title/focusable）
-main.js           mod 入口：唯一职责是转发给 src/main.js
-src/
-  main.js         视图 + 数据流：CAS 写入、筛选/选择/编辑状态、动作
-  paths.js        资源前缀 MOD_PREFIX（`mods/todos/` 在全仓只出现这一次）
-  store/          数据层：schema、doc（归一化/序列化）、paths、query、archive、io
-  ui/             渲染层（无 IO）：theme、primitives、chrome、filters、list、detail、shell
-  send/           发送：prefs（偏好）、compose（消息拼装）、dialog（overlay）
-todo.svg          面板图标（公开路径：tabs 克隆也引用 `mods/todos/todo.svg`，勿移走）
-assets/icons/     Lucide 24×24，currentColor
+mods/todos/       Herdr mod 根（install.sh 复制/软链的就是这一层）
+  mod.json        Herdr 的面板清单（place/title/focusable）
+  main.js         mod 入口：唯一职责是转发给 src/main.js
+  src/
+    main.js       视图 + 数据流：CAS 写入、筛选/选择/编辑状态、动作
+    paths.js      资源前缀 MOD_PREFIX（`mods/todos/` 在全仓只出现这一次）
+    store/        数据层：schema、doc（归一化/序列化）、paths、query、archive、io
+    ui/           渲染层（无 IO）：theme、primitives、chrome、filters、list、detail、shell
+    send/         发送：prefs（偏好）、compose（消息拼装）、dialog（overlay）
+  todo.svg        面板图标（公开路径：tabs 克隆也引用 `mods/todos/todo.svg`，勿移走）
+  assets/icons/   Lucide 24×24，currentColor
+  docs/           schema.md（运行时按语言读取）；en/ 英文镜像
+keys.json         默认按键：global cmd-shift-t → tab.new mod todos
+RECIPE.md         从零重建这个 mod 的任务书（Gallery）
 bin/todo          CLI 启动器（Python 3，仅标准库）
 cli/todo/         CLI 实现：schema、doc、query、paths、identity、io、render、templates、commands、cli
-docs/             schema.md（字段/并发/归档）、protocol.md（AGENTS 片段）、architecture.md
+docs/             protocol.md（AGENTS 片段）、architecture.md
 scripts/          install.sh、uninstall.sh、check-render、check-cli、check-parity、check-wiring.sh
-docs/en/          English mirrors of schema.md / protocol.md / architecture.md
+docs/en/          English mirrors of protocol.md / architecture.md
 tests/            fixture.json（两套实现的字节基准）+ store.test.mjs（数据层单测）
 ```
 
@@ -124,13 +136,14 @@ tests/            fixture.json（两套实现的字节基准）+ store.test.mjs�
 ## 开发
 
 ```bash
-npm run check        # 全部门禁：mod 加载 + 渲染 + CLI + 字节一致
+npm run check        # 全部门禁：mod 加载 + 渲染 + CLI + 字节一致 + 词条对齐
 npm test             # 数据层单测（node --test，不需要 Herdr 在跑）
 
-herdr-app check .    # 加载 mod 并渲染一次
+herdr-app check mods/todos    # 加载 mod 并渲染一次
 scripts/check-render # 发送对话框、展开详情、归档视图与多选条
 scripts/check-cli    # CLI：init/add/comment/archive/archived/restore + 字段断言
 scripts/check-parity # 同一 fixture 经两套实现序列化后必须逐字节一致
+scripts/check-i18n   # CLI 与面板的中文源串都在词表里，占位符对得上
 scripts/check-wiring.sh  # layout 里是否还挂着 todos 面板（本机环境相关）
 ```
 
@@ -138,7 +151,7 @@ scripts/check-wiring.sh  # layout 里是否还挂着 todos 面板（本机环境
 
 ## 已知限制
 
-- 资源路径是字面量 `mods/todos/...`，只在 `src/paths.js` 定义一次（Herdr 的 mod.clone 也靠改写它）；
+- 资源路径是字面量 `mods/todos/...`，只在 `mods/todos/src/paths.js` 定义一次（Herdr 的 mod.clone 也靠改写它）；
   用别的目录名安装时 `scripts/install.sh --name` 会自动改写。
 - 远程 space 上的项目：面板只读（`writeTextFile` 没有远端参数），写请在本机。
 - schema 只认 `1`：读到别的版本一律只读，绝不写回。

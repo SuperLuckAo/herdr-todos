@@ -1,9 +1,9 @@
 // 行内详情：事实块、编辑面板、只读面板、run 记账、评论块。
 
 import { div, svg } from "gpui-kit";
-import { v_flex, h_flex, Input, Textarea, Popover } from "gpui-base";
-import { ICON, PRIORITY_CHOICES, SIDE, absoluteTime, accent, priorityTone, relTime, shortWho } from "./theme.js";
-import { button, chip, inputFrame, rowLabel, textareaFrame } from "./primitives.js";
+import { v_flex, h_flex, Popover, TextView } from "gpui-base";
+import { ICON, PRIORITY_CHOICES, SIDE, absoluteTime, accent, danger, priorityTone, relTime, shortWho } from "./theme.js";
+import { button, chip, commentField, iconButton, inputFrame, isEnterKey, isSubmitChord, noteEditor, rowLabel } from "./primitives.js";
 import { tr } from "../i18n/index.js";
 
 /** The read-only facts every expanded row shows: priority, due, tags, finish time. */
@@ -58,10 +58,15 @@ function editPanel(view, item, edit, t, cx) {
       if (event.key === "escape") {
         cx.stop_propagation();
         view.cancelEdit(cx);
+      } else if (isEnterKey(event) && isSubmitChord(event)) {
+        cx.stop_propagation();
+        view.commitEdit(cx);
       }
     })
     .child(inputFrame(edit.title, t, { focused: focused("title"), h: 34, size: 15 }))
-    .child(textareaFrame(edit.note, t, { focused: focused("note"), min: 100, size: 12 }))
+    .child(rowLabel(tr("备注"), t))
+    .child(noteEditor(edit.note, t, { id: `todo-edit-note-${item.id}`, focused: focused("note"), min: 100, size: 12,
+      expand: (_event, cx) => view.expandNote("edit", item.id, edit.note.value(), cx) }))
     .child(h_flex().flex_none().gap(6).items_center()
       .child(rowLabel(tr("优先级"), t))
       .children(PRIORITY_CHOICES.map((choice) =>
@@ -81,7 +86,7 @@ function editPanel(view, item, edit, t, cx) {
       .child(inputFrame(edit.tags, t, { focused: focused("tags"), h: 30, size: 11 })))
     // 取消 throws the draft away, 完成 writes it once (comments are read-only side).
     .child(h_flex().flex_none().gap(8).items_center().pt(2)
-      .child(div().flex_1().min_w_0().truncate().text_size(11).text_color(t.dim).child(tr("点「完成」保存 · Esc 取消")))
+      .child(div().flex_1().min_w_0().truncate().text_size(11).text_color(t.dim).child(tr("⌘Enter 保存 · Enter 换行 · Esc 取消")))
       .child(button(`todo-edit-cancel-${item.id}`, tr("取消"), t, (_event, cx) => view.cancelEdit(cx),
         { h: 30, px: 14, size: 12 }))
       .child(button(`todo-edit-done-${item.id}`, tr("完成"), t, (_event, cx) => view.commitEdit(cx),
@@ -109,7 +114,13 @@ export function identityBlock(item, t) {
   return h_flex().id(`todo-identity-${item.id}`).flex_none().h(18).gap(6).items_center().children(children);
 }
 
-/** 只读态: title + note as text, run info, comments. Revision goes through comments. */
+/** The one door for 备注/评论 bodies. The empty state belongs to the caller's
+ *  `.when`, so this always renders. */
+function markdownNote(id, text) {
+  return TextView.markdown(id, String(text || "").trim()).selectable();
+}
+
+/** 只读态: title + note as markdown, run info, comments. Revision goes through comments. */
 function readOnlyPanel(view, item, edit, t, cx) {
   const note = String(item.note || "").trim();
   const footer = footerBlock(view, item, t, cx);
@@ -124,7 +135,7 @@ function readOnlyPanel(view, item, edit, t, cx) {
     // Title first: the detail must not push the described thing downwards.
     .child(div().flex_none().min_w_0().text_size(14).font_medium().text_color(t.foreground).child(item.title))
     .when(Boolean(factsBlock(item, t)), (el) => el.child(factsBlock(item, t)))
-    .when(Boolean(note), (el) => el.child(div().min_w_0().text_size(12).text_color(t.muted).child(note)))
+    .when(Boolean(note), (el) => el.child(div().min_w_0().child(markdownNote(`todo-note-md-${item.id}`, note))))
     // Archived entries are read-only: comments stay readable, but nothing can be added.
     .child(commentsBlock(view, item, edit, t, cx, !item.archived_at))
     // 归档 is not 删除: the stamp stays on the entry and 恢复 undoes it. Archiving
@@ -198,13 +209,16 @@ function runBlock(view, item, t, cx) {
       .child(div().flex_1().min_w_0().text_size(11).text_color(t.muted).cursor_text()
         .on_click((_event, cx) => {
           cx.write_to_clipboard(String(value));
-          view.notice = { text: tr("已复制 {label}", { label }), tone: "ok" };
+          view.say("已复制 {label}", { label });
           cx.notify();
         })
         .child(String(value)))));
 }
 
-/** Comments (newest first) plus the always-available 32px input. */
+/** Comments (newest first) plus the 发送 row: a one-line box, the ⤢ button that
+ *  hands the draft to the big window, and 发送. Enter sends (the box fires
+ *  `submit`), so no chord hint. Each comment can be removed one by one; archived
+ *  entries are read-only, so no × and no input there. */
 function commentsBlock(view, item, edit, t, cx, allowComment = true) {
   const comments = Array.isArray(item.comments) ? item.comments : [];
   const rows = [];
@@ -212,22 +226,36 @@ function commentsBlock(view, item, edit, t, cx, allowComment = true) {
     for (let index = comments.length - 1; index >= 0; index -= 1) {
       const comment = comments[index];
       if (!comment) continue;
-      rows.push(v_flex().flex_none().gap(2).px(8).py(6).rounded(6).bg(t.background)
+      rows.push(v_flex().id(`todo-comment-${item.id}-${index}`).flex_none().gap(2).px(8).py(6).rounded(6).bg(t.background)
         .child(h_flex().flex_none().gap(6).items_center()
           .child(div().text_size(10).text_color(t.muted).child(shortWho(comment.by)))
-          .child(div().text_size(10).text_color(t.dim).child(relTime(comment.at))))
-        .child(div().min_w_0().text_size(13).text_color(t.foreground).child(String(comment.text || ""))));
+          .child(div().text_size(10).text_color(t.dim).child(relTime(comment.at)))
+          .child(div().flex_1())
+          .when(allowComment, (el) => el.child(div().id(`todo-comment-del-${item.id}-${index}`)
+            .flex_none().w(14).h(14).flex().items_center().justify_center().rounded(4)
+            .text_size(12).line_height(1).text_color(t.dim).cursor_pointer()
+            .hover((s) => s.text_color(danger(t)).bg(t.hover))
+            .on_click((_event, ecx) => { ecx.stop_propagation(); view.removeComment(item.id, index, ecx); })
+            .child("×"))))
+        // Same tier as 备注: the faint box and the 10px by/time header are what
+        // separate one comment from another; the body is markdown.
+        .child(div().min_w_0().child(markdownNote(`todo-comment-md-${item.id}-${index}`, comment.text))));
     }
   }
   if (allowComment) {
+    // 评论 is a one-line box on purpose: Enter sends it (a 备注 needs the newline).
+    // The ⤢ button next to 发送 hands the draft to the big window instead.
     rows.push(h_flex().flex_none().gap(6).items_center()
       .child(div().flex_1().min_w_0()
-        .child(inputFrame(edit.comment, t, { focused: view.isFocused(`edit.${item.id}.comment`), h: 32, size: 12 })))
+        .child(commentField(edit.comment, t, { id: `todo-comment-input-${item.id}`,
+          focused: view.isFocused(`edit.${item.id}.comment`) })))
+      .child(iconButton(`todo-comment-expand-${item.id}`, "⤢", t,
+        (_event, cx) => view.expandNote("comment", item.id, edit.comment.value(), cx)))
       .child(button(`todo-comment-send-${item.id}`, tr("发送"), t, (_event, cx) => view.addComment(item.id, cx),
         { primary: true, h: 28, px: 12, size: 12 })));
   }
   return v_flex().id(`todo-comments-${item.id}`).flex_none().gap(6).pt(2)
-    .child(div().flex_none().text_size(10).text_color(t.dim)
-      .child(comments.length ? tr("评论 {n}", { n: comments.length }) : tr("评论")))
+    .child(h_flex().flex_none().gap(6).items_center().text_size(10).text_color(t.dim)
+      .child(div().flex_none().child(comments.length ? tr("评论 {n}", { n: comments.length }) : tr("评论"))))
     .children(rows);
 }

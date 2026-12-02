@@ -32,8 +32,8 @@
     "noEmit": true
   },
   "include": [
-    "main.js",
-    "src/**/*.js",
+    "mods/todos/main.js",
+    "mods/todos/src/**/*.js",
     "tests/**/*.mjs"
   ],
   "exclude": [

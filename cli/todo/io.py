@@ -7,6 +7,7 @@ import os
 import tempfile
 
 from .errors import TodoError
+from .i18n import t
 from .schema import now_iso
 from .doc import parse_doc, serialize
 
@@ -49,7 +50,7 @@ def read_doc(path):
     if not os.path.isfile(path):
         raise TodoError(
             t("没有待办文件：{path}\n先执行：todo init", path=path),
-            1,
+            2,
         )
     try:
         with open(path, "r", encoding="utf-8") as stream:
@@ -90,12 +91,16 @@ def write_doc(path, doc, keys=None):
     except OSError:
         pass
 
-def mutate(path, change):
-    """Locked read-modify-write. `change(doc)` returns [(ref, item)]."""
+def mutate(path, change, keys=None):
+    """Locked read-modify-write. `change(doc)` returns [(ref, item)].
+
+    `keys` is the serialization key order — pass `ARCHIVE_KEYS` when the file is
+    `archive.json`, otherwise archive entries lose their `archived_*` fields.
+    """
     stamp = now_iso()
     with locked(path):
         _source, doc = read_doc(path)
         touched = change(doc)
         doc["updated"] = stamp
-        write_doc(path, doc)
+        write_doc(path, doc, keys)
     return doc, touched

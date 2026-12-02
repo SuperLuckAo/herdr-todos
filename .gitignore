@@ -1,6 +1,8 @@
 # Herdr-generated type files (rewritten by the app on every start)
 gpui-kit.d.ts
 herdr.d.ts
+# generated next to a checked mod root (gpui-shell writes it once)
+mods/todos/jsconfig.json
 
 # project todo data (local state, never published)
 .herdr/

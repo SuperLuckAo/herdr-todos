@@ -5,10 +5,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 
-import { EMPTY, identity, runInfo, commentList, STATUSES } from "../src/store/schema.js";
-import { parseDoc, normalize, serialize, serializeArchive, KEYS } from "../src/store/doc.js";
-import { groupAndSort, dueState, numbered, resolveRef, GROUP_STATUSES, staleDoneIds } from "../src/store/query.js";
-import { archivedCopy, restoredCopy } from "../src/store/archive.js";
+import { EMPTY, identity, runInfo, commentList, STATUSES } from "../mods/todos/src/store/schema.js";
+import { parseDoc, normalize, serialize, serializeArchive, KEYS } from "../mods/todos/src/store/doc.js";
+import { groupAndSort, dueState, numbered, resolveRef, GROUP_STATUSES, staleDoneIds } from "../mods/todos/src/store/query.js";
+import { archivedCopy, restoredCopy } from "../mods/todos/src/store/archive.js";
 
 const fixture = fs.readFileSync(new URL("./fixture.json", import.meta.url), "utf8");
 

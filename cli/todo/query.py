@@ -53,26 +53,46 @@ def ordered_with_refs(todos):
             out.append((refs.get(item.get("id"), "#?"), item))
     return out
 
+def parse_stamp(item, key):
+    """`item[key]` as epoch seconds (ISO 8601 with `Z` or an offset), or None."""
+    value = item.get(key) if is_object(item) else None
+    if not isinstance(value, str):
+        return None
+    try:
+        at = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=timezone.utc)
+    return at.timestamp()
+
 def stale_done_ids(todos, now=None, days=KEEP_DONE_DAYS):
     """Ids of done items whose `done_at` is older than `days`."""
-    reference = now or datetime.now(timezone.utc)
-    cutoff = reference.timestamp() - days * 86400
+    cutoff = (now or datetime.now(timezone.utc)).timestamp() - days * 86400
     out = []
     for item in todos or []:
         if not is_object(item) or item.get("status") != "done":
             continue
-        stamp = item.get("done_at")
-        if not isinstance(stamp, str):
-            continue
-        try:
-            at = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
-        except ValueError:
-            continue
-        if at.tzinfo is None:
-            at = at.replace(tzinfo=timezone.utc)
-        if at.timestamp() < cutoff:
+        stamp = parse_stamp(item, "done_at")
+        if stamp is not None and stamp < cutoff:
             out.append(item.get("id"))
     return out
+
+def stale_archive_ids(todos, now=None, days=KEEP_DONE_DAYS):
+    """Ids of archived items whose `archived_at` is older than `days`."""
+    cutoff = (now or datetime.now(timezone.utc)).timestamp() - days * 86400
+    out = []
+    for item in todos or []:
+        stamp = parse_stamp(item, "archived_at")
+        if stamp is not None and stamp < cutoff:
+            out.append(item.get("id"))
+    return out
+
+def surplus_archive_ids(todos, keep):
+    """Ids outside the newest `keep` archived items (by `archived_at`)."""
+    items = [item for item in todos or [] if is_object(item)]
+    items.sort(key=lambda item: parse_stamp(item, "archived_at") or 0, reverse=True)
+    return [item.get("id") for item in items[max(keep, 0):]]
 
 def resolve_ref(todos, ref):
     """`#3` / `3` / full id / unambiguous id prefix -> item, else None."""

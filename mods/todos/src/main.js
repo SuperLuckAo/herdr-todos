@@ -3,13 +3,16 @@
 // (filter, search, selection, folding, inline edits) and the actions that
 // `src/ui/` renders and `src/send/` delivers.
 import { View } from "gpui-kit";
-import { v_flex, InputState, TextareaState } from "gpui-base";
-import { readTextFile, writeTextFile, watchFolder, theme, run, appHome, agents, props, shared, openOverlay } from "herdr";
+import { v_flex, InputState, TextareaState, EditorState } from "gpui-base";
+import { readTextFile, writeTextFile, watchFolder, theme, run, appHome, agents, props, shared, setShared, openOverlay } from "herdr";
 import { location, resolveRoot, todoPath, archivePath, gitignorePath, GITIGNORE_OFF, GITIGNORE_ON, parseDoc, serialize, serializeArchive, archivedCopy, restoredCopy, EMPTY, newId, today, groupAndSort, groupKey, isBlocked, dueState, numbered, staleDoneIds } from "./store/index.js";
 import { pref, setPref } from "./send/index.js";
+import { confirmedFor, confirmedWith, forgetClaim, isAccepted, pruneClaims, rememberClaim } from "./confirmed.js";
 import { SendDialog } from "./send/dialog.js";
+import { NoteWindow, NOTE_DRAFT } from "./note/window.js";
 import { MOD_PREFIX } from "./paths.js";
 import * as ui from "./ui/index.js";
+import { bindSubmit } from "./ui/primitives.js";
 import { currentLang, tr } from "./i18n/index.js";
 
 // The shared key the send dialog (src/send/dialog.js) writes once a message went
@@ -19,8 +22,6 @@ const SENT = "todos.sent";
 // of each group instead of the whole document. 显示更多 raises it by one batch.
 const REVEAL_PAGE = 60;
 
-// The circle cycles todo → doing → done → todo; `blocked` is set from the detail.
-const NEXT = { todo: "doing", doing: "done", done: "todo", blocked: "doing" };
 const key = () => JSON.stringify(location());
 const messageOf = (error) => (error && error.message) || String(error);
 const dirName = (path) => String(path || "").split(/[\\/]/).filter(Boolean).pop() || "";
@@ -79,7 +80,9 @@ function docsPath(name) {
 
 export default class Todos extends View {
   init(_props, cx) {
-    // Opened as the send dialog (src/send/dialog.js): this copy is the dialog, nothing else.
+    // Opened as a dialog/window (src/send/dialog.js, src/note/window.js): this
+    // copy is that surface, nothing else.
+    if (props()?.dialog === "note") { this.dialog = Object.create(NoteWindow.prototype); this.dialog.init(_props, cx); return; }
     if (props()?.dialog === "send") { this.dialog = Object.create(SendDialog.prototype); this.dialog.init(_props, cx); return; }
     // The file.
     this.context = null;
@@ -145,20 +148,19 @@ export default class Todos extends View {
     // The last `todos.sent` value this pane already handled; a value older than
     // the moment this pane started is somebody's past send, not news.
     this.sentAt = Number(shared(SENT)?.at) || 0;
+    // The last note-window draft this pane already took back.
+    this.noteAt = Number(shared(NOTE_DRAFT)?.at) || 0;
+    // The last 快速收集 window create / jump this pane took.
 
     // Turn-end confirmation: per-address working→idle tracking, plus the items
     // the last turn might have finished (`localStorage["todos.pending"]`).
     this.track = {};
     const storedPending = pref("pending", {});
     this.pending = storedPending && typeof storedPending === "object" && !Array.isArray(storedPending) ? storedPending : {};
-    // `localStorage["todos.confirmed"]`: `[{id, done_at}]` for agent-claimed
-    // items this machine has already accepted. A new `done_at` reopens it.
-    const storedConfirmed = pref("confirmed", []);
-    this.confirmed = Array.isArray(storedConfirmed)
-      ? storedConfirmed
-        .filter((entry) => entry && typeof entry === "object" && typeof entry.id === "string")
-        .map((entry) => ({ id: entry.id, done_at: typeof entry.done_at === "string" ? entry.done_at : "" }))
-      : [];
+    // `localStorage["todos.confirmed"]`: accepted agent claims per project root
+    // (src/confirmed.js). Every write re-reads it, so a second pane's
+    // confirmations merge instead of being overwritten.
+    this.confirmed = pref("confirmed", {});
 
     this.handle = cx.focus_handle();
     // Which field owns the keyboard, for the accent focus border. Set from
@@ -195,13 +197,13 @@ export default class Todos extends View {
   makeCreateForm() {
     const form = {
       title: InputState.new({ placeholder: tr("要做什么？") }),
-      note: TextareaState.new({ placeholder: tr("详细需求、验收标准…"), rows: 4 }),
+      note: EditorState.new({ value: "", language: "markdown", font_size: 13, line_numbers: false, folding: false, soft_wrap: true }),
       due: InputState.new({ placeholder: "YYYY-MM-DD" }),
       tags: InputState.new({ placeholder: tr("用空格分隔，例如 ui api") }),
       priority: "p2",
     };
+    bindSubmit(form.note, (cx) => this.commitCreate(cx));
     form.title.on("submit", (_event, cx) => this.commitCreate(cx));
-    form.note.on("submit", (_event, cx) => this.commitCreate(cx));
     form.due.on("submit", (_event, cx) => this.commitCreate(cx));
     // Re-render while typing so the 创建 button reflects an empty title.
     form.title.on("change", (_event, cx) => cx.notify());
@@ -337,7 +339,13 @@ export default class Todos extends View {
           }
         }
         if (pruned) setPref("pending", this.pending);
-        if (this.pruneConfirmed(present)) setPref("confirmed", this.confirmed);
+        // Claims are pruned against a document that actually loaded, and only
+        // for this project: an unreadable file must not forget what was accepted.
+        if (this.doc !== null) {
+          if (this.pruneConfirmed(this.liveClaims())) setPref("confirmed", this.confirmed);
+        } else {
+          this.confirmed = pref("confirmed", {});
+        }
         if (this.expanded && !visible.has(this.expanded)) this.closeDetail();
         this.watch(root, cx);
         if (this.isArchiveView()) this.ensureArchive(cx, true);
@@ -371,6 +379,16 @@ export default class Todos extends View {
     });
   }
 
+  /** Shows a notice. It keeps the source string and params, not the rendered
+   *  text, so a language switch re-renders a notice that is already on screen. */
+  say(source, params, tone = "ok") {
+    this.notice = { source, params, tone };
+  }
+
+  noticeText() {
+    return this.notice ? tr(this.notice.source, this.notice.params) : "";
+  }
+
   /**
    * The only write path: read the current text, let `change` apply exactly one
    * edit to a fresh document, then write with that text as the expected value.
@@ -380,17 +398,16 @@ export default class Todos extends View {
   mutate(change, cx, onFailure = null, onSuccess = null) {
     const root = this.root, on = this.on, context = this.context;
     // Never swallow a person's edit: say why nothing was written.
-    const refuse = (text) => {
-      if (onFailure) onFailure(text);
+    const refuse = (source, params) => {
+      if (onFailure) onFailure(tr(source, params));
       else {
-        this.notice = { text, tone: "danger" };
+        this.say(source, params, "danger");
         cx.notify();
       }
     };
     if (!root || !this.doc || this.error || this.busy) {
-      refuse(this.error ? tr("无法写入：{error}", { error: this.error })
-        : this.busy ? tr("正在写入，请稍后再试")
-          : tr("清单还没准备好，请稍后再试"));
+      refuse(this.error ? "无法写入：{error}" : this.busy ? "正在写入，请稍后再试" : "清单还没准备好，请稍后再试",
+        { error: this.error });
       return;
     }
     const path = todoPath(root);
@@ -465,7 +482,7 @@ export default class Todos extends View {
       }
       if (key() === context) {
         this.busy = false;
-        if (failure) this.notice = { text: tr("归档写盘失败：{error}", { error: failure }), tone: "danger" };
+        if (failure) this.say("归档写盘失败：{error}", { error: failure }, "danger");
         cx.notify();
       }
     });
@@ -494,7 +511,7 @@ export default class Todos extends View {
         await this.writeReadme(root);
         await this.writeGitignore(root).catch(() => {});
       } catch (error) {
-        if (key() === context) this.notice = { text: tr("初始化失败：{error}", { error: messageOf(error) }), tone: "danger" };
+        if (key() === context) this.say("初始化失败：{error}", { error: messageOf(error) }, "danger");
       } finally {
         if (key() === context) {
           this.busy = false;
@@ -819,13 +836,13 @@ export default class Todos extends View {
     const form = this.createForm;
     const title = form.title.value().trim();
     if (!title) {
-      this.notice = { text: tr("标题不能为空"), tone: "danger" };
+      this.say("标题不能为空", null, "danger");
       cx.notify();
       return;
     }
     const due = form.due.value().trim();
     if (due && !/^\d{4}-\d{2}-\d{2}$/.test(due)) {
-      this.notice = { text: tr("截止日期写成 YYYY-MM-DD"), tone: "danger" };
+      this.say("截止日期写成 YYYY-MM-DD", null, "danger");
       cx.notify();
       return;
     }
@@ -836,7 +853,8 @@ export default class Todos extends View {
     this.add(entry, cx);
   }
 
-  add(entry, cx) {
+  // `onFailure` / `onSuccess` let the 快速收集 window hear the outcome.
+  add(entry, cx, onFailure = null, onSuccess = null) {
     this.mutate((doc) => {
       const at = now();
       doc.todos.push({
@@ -856,7 +874,7 @@ export default class Todos extends View {
         created_by: "me",
       });
       return doc;
-    }, cx);
+    }, cx, onFailure, onSuccess);
   }
 
   // One field change: read, patch that field, write, retry on a stale snapshot.
@@ -885,12 +903,6 @@ export default class Todos extends View {
 
   setStatus(id, status, cx) {
     this.patch(id, { status }, cx);
-  }
-
-  cycle(id, cx) {
-    if (this.isArchiveView()) return;
-    const item = this.find(id);
-    if (item) this.setStatus(id, NEXT[item.status] || "todo", cx);
   }
 
   setPriority(id, priority, cx) {
@@ -929,19 +941,19 @@ export default class Todos extends View {
     if (!edit || !item) return;
     // Write-layer guard for the read-only rule (the UI already hides the pencil).
     if (!this.canEdit(item)) {
-      this.notice = { text: tr("这一条现在不可编辑"), tone: "danger" };
+      this.say("这一条现在不可编辑", null, "danger");
       cx.notify();
       return;
     }
     const title = edit.title.value().trim();
     if (!title) {
-      this.notice = { text: tr("标题不能为空"), tone: "danger" };
+      this.say("标题不能为空", null, "danger");
       cx.notify();
       return;
     }
     const due = edit.due.value().trim();
     if (due && !/^\d{4}-\d{2}-\d{2}$/.test(due)) {
-      this.notice = { text: tr("截止日期写成 YYYY-MM-DD"), tone: "danger" };
+      this.say("截止日期写成 YYYY-MM-DD", null, "danger");
       cx.notify();
       return;
     }
@@ -968,7 +980,7 @@ export default class Todos extends View {
       if (!this.edits.has(id)) return;
       this.expanded = id;
       this.editing = id;
-      this.notice = { text: tr("保存失败：{error}（草稿还在）", { error: failure }), tone: "danger" };
+      this.say("保存失败：{error}（草稿还在）", { error: failure }, "danger");
       cx.notify();
     }, () => {
       // Written: collapse back to the read-only row (no detail fold-out).
@@ -1018,7 +1030,7 @@ export default class Todos extends View {
     const item = this.find(id);
     if (!item) return;
     if (!this.canEdit(item)) {
-      this.notice = { text: tr("这一条现在不可编辑"), tone: "danger" };
+      this.say("这一条现在不可编辑", null, "danger");
       cx.notify();
       return;
     }
@@ -1034,15 +1046,19 @@ export default class Todos extends View {
   makeEdit(item, cx) {
     const edit = {
       title: InputState.new({ value: item.title }),
-      note: TextareaState.new({ value: item.note || "", placeholder: tr("备注"), rows: 3 }),
+      note: EditorState.new({ value: item.note || "", language: "markdown", font_size: 12, line_numbers: false, folding: false, soft_wrap: true }),
       due: InputState.new({ value: item.due || "", placeholder: "YYYY-MM-DD" }),
       tags: InputState.new({ value: (item.tags || []).join(" "), placeholder: tr("用空格分隔，例如 ui api") }),
-      comment: InputState.new({ placeholder: tr("添加评论…") }),
+      // One line on purpose: the comment box sends on Enter (a 备注 needs the newline).
+      comment: TextareaState.new({ value: "", placeholder: tr("添加评论…"), rows: 1 }),
       // Draft-only fields: the item is not touched until 完成.
       priority: item.priority || "p2",
     };
-    // No change/blur listeners on the draft fields: typing writes nothing.
+    // 1 row at rest, up to 3 when a 回填 wrapped; Enter still sends it.
+    edit.comment.set_auto_grow(1, 3);
+    bindSubmit(edit.note, (cx) => this.commitEdit(cx));
     edit.comment.on("submit", (_event, cx) => this.addComment(item.id, cx));
+    // No change/blur listeners on the draft fields: typing writes nothing.
     for (const [name, state] of [["title", edit.title], ["note", edit.note], ["due", edit.due], ["tags", edit.tags], ["comment", edit.comment]]) {
       if (this.trackFocus) this.trackFocus(`edit.${item.id}.${name}`, state);
     }
@@ -1297,7 +1313,7 @@ export default class Todos extends View {
     const items = this.selectedItems();
     if (!items.length) return;
     if (!items.every((item) => item.status === "done")) {
-      this.notice = { text: tr("只有完成的条目可以归档"), tone: "danger" };
+      this.say("只有完成的条目可以归档", null, "danger");
       cx.notify();
       return;
     }
@@ -1307,16 +1323,6 @@ export default class Todos extends View {
   restoreSelected(cx) {
     if (!this.isArchiveView()) return;
     this.moveItems([...this.selected], "restore", cx);
-  }
-
-  archiveOne(id, cx) {
-    const item = this.find(id);
-    if (!item || item.status !== "done") {
-      this.notice = { text: tr("只有完成的条目可以归档"), tone: "danger" };
-      cx.notify();
-      return;
-    }
-    this.moveItems([id], "archive", cx);
   }
 
   restoreOne(id, cx) {
@@ -1334,15 +1340,14 @@ export default class Todos extends View {
     const auto = options.auto === true;
     const root = this.root, on = this.on, context = this.context;
     const toArchive = direction === "archive";
-    const refuse = (text) => {
+    const refuse = (source, params) => {
       if (auto) return;
-      this.notice = { text, tone: "danger" };
+      this.say(source, params, "danger");
       cx.notify();
     };
     if (!root || !this.doc || this.error || this.busy) {
-      refuse(this.error ? tr("无法写入：{error}", { error: this.error })
-        : this.busy ? tr("正在写入，请稍后再试")
-          : tr("清单还没准备好，请稍后再试"));
+      refuse(this.error ? "无法写入：{error}" : this.busy ? "正在写入，请稍后再试" : "清单还没准备好，请稍后再试",
+        { error: this.error });
       return;
     }
     const listPath = todoPath(root), archPath = archivePath(root);
@@ -1409,8 +1414,9 @@ export default class Todos extends View {
           this.selected.clear();
         }
         if (this.expanded && !this.sourceItems().some((item) => item.id === this.expanded)) this.closeDetail();
-        if (failure) this.notice = { text: tr("归档写盘失败：{error}", { error: failure }), tone: "danger" };
-        else if (moved && !auto) this.notice = { text: tr("{action} {n} 项", { action: tr(toArchive ? "已归档" : "已恢复"), n: moved }), tone: "ok" };
+        if (failure) this.say("归档写盘失败：{error}", { error: failure }, "danger");
+        else if (moved && !auto && toArchive) this.say("已归档 {n} 项", { n: moved });
+        else if (moved && !auto) this.say("已恢复 {n} 项", { n: moved });
         cx.notify();
       }
     });
@@ -1447,7 +1453,7 @@ export default class Todos extends View {
         },
       });
     } catch (error) {
-      this.notice = { text: tr("对话框没能打开：{error}", { error: messageOf(error) }), tone: "danger" };
+      this.say("对话框没能打开：{error}", { error: messageOf(error) }, "danger");
     }
     cx.notify();
   }
@@ -1457,7 +1463,8 @@ export default class Todos extends View {
   handleSent(sent, cx) {
     const ids = Array.isArray(sent.ids) ? sent.ids : [];
     this.selected = new Set([...this.selected].filter((id) => !ids.includes(id)));
-    this.notice = { text: sent.to ? tr("已发送给 {to}", { to: sent.to }) : tr("已发送"), tone: "ok" };
+    if (sent.to) this.say("已发送给 {to}", { to: sent.to });
+    else this.say("已发送");
     this.markSent(ids, String(sent.to || ""), String(sent.text || ""), cx);
     cx.notify();
   }
@@ -1498,6 +1505,47 @@ export default class Todos extends View {
     }, cx);
   }
 
+  // ---- the note window ----------------------------------------------------
+
+  /** The ⤢ handle of a note box: the same draft in a window big enough to write
+   *  in (src/note/window.js). `mode` decides which box takes the text back. */
+  expandNote(mode, id, text, cx) {
+    try {
+      openOverlay({
+        mod: "todos", kind: "window", key: "todos-note", width: 620, height: 460,
+        props: { dialog: "note", root: this.root, mode, id: id || "", text: text || "", lang: currentLang() },
+      });
+    } catch (error) {
+      this.say("窗口没能打开：{error}", { error: messageOf(error) }, "danger");
+    }
+    cx.notify();
+  }
+
+  /** The box a ⤢ window hands its text back to; null once that panel is gone. */
+  noteBox(mode, id) {
+    if (mode === "create") return this.createForm ? this.createForm.note : null;
+    const edit = this.edits.get(id);
+    if (!edit) return null;
+    return mode === "edit" ? edit.note : edit.comment;
+  }
+
+  /** A note window (src/note/window.js) handed its draft back: put it in the box
+   *  that opened it. Nothing is written here — the pane's own 完成 / 发送 does
+   *  that, so a 回填 is as undoable as typing into the box by hand. */
+  applyNoteDraft(draft, cx) {
+    // A window belongs to the pane that opened it: another project's draft is
+    // not this pane's to fill.
+    if (!this.root || draft.root !== this.root) return;
+    const box = this.noteBox(draft.mode, draft.id);
+    if (!box) {
+      this.say("那个编辑框已经关掉了", null, "danger");
+      cx.notify();
+      return;
+    }
+    box.set_value(typeof draft.text === "string" ? draft.text : "");
+    cx.notify();
+  }
+
   // ---- comments -----------------------------------------------------------
   // Enter in the detail's comment box: append, keep the last 50, report failure.
   addComment(id, cx) {
@@ -1505,6 +1553,15 @@ export default class Todos extends View {
     const text = state ? state.value().trim() : "";
     if (!state || !text) return;
     state.set_value("");
+    this.appendComment(id, text, cx, (failure) => {
+      state.set_value(text);
+      this.say("评论保存失败：{error}", { error: failure }, "danger");
+      cx.notify();
+    });
+  }
+
+  /** One comment, appended and capped: the write both comment boxes share. */
+  appendComment(id, text, cx, onFailure = null, onSuccess = null) {
     this.mutate((doc) => {
       const item = doc.todos.find((entry) => entry.id === id);
       if (!item) return null;
@@ -1512,9 +1569,21 @@ export default class Todos extends View {
       item.comments = [...(item.comments || []), { at, by: "me", text }].slice(-50);
       item.updated = at;
       return doc;
+    }, cx, onFailure, onSuccess);
+  }
+
+  // × on one comment: drop it by position. Archived entries are read-only, so
+  // the × is never rendered there and this never runs on the archive document.
+  removeComment(id, index, cx) {
+    this.mutate((doc) => {
+      const item = doc.todos.find((entry) => entry.id === id);
+      const comments = item && Array.isArray(item.comments) ? item.comments : null;
+      if (!comments || index < 0 || index >= comments.length) return null;
+      item.comments = comments.filter((_entry, position) => position !== index);
+      item.updated = now();
+      return doc;
     }, cx, (failure) => {
-      state.set_value(text);
-      this.notice = { text: tr("评论保存失败：{error}", { error: failure }), tone: "danger" };
+      this.say("评论删除失败：{error}", { error: failure }, "danger");
       cx.notify();
     });
   }
@@ -1525,35 +1594,55 @@ export default class Todos extends View {
   // Independent of turn tracking: a hand-edited JSON counts too.
   claimedList() {
     if (!this.doc) return [];
+    const accepted = confirmedFor(this.confirmed, this.root);
     return this.doc.todos.filter((item) => item.status === "done"
       && typeof item.done_by === "string" && item.done_by.startsWith("agent:")
-      && !this.isConfirmed(item.id, item.done_at));
+      && !isAccepted(accepted, item));
   }
 
-  isConfirmed(id, doneAt) {
-    const stamp = typeof doneAt === "string" ? doneAt : "";
-    return this.confirmed.some((entry) => entry.id === id && entry.done_at === stamp);
-  }
-
-  rememberConfirmed(id, doneAt) {
-    const stamp = typeof doneAt === "string" ? doneAt : "";
-    this.confirmed = [...this.confirmed.filter((entry) => entry.id !== id), { id, done_at: stamp }];
+  /** Every write re-reads Storage: it feeds every pane and every project, so a
+   *  stale in-memory copy would drop another pane's confirmation. */
+  saveConfirmed(edit) {
+    const stored = pref("confirmed", {});
+    const entries = edit(confirmedFor(stored, this.root));
+    this.confirmed = confirmedWith(stored, this.root, entries);
     setPref("confirmed", this.confirmed);
+  }
+
+  rememberConfirmed(item) {
+    if (!this.root) return;
+    this.saveConfirmed((entries) => rememberClaim(entries, item));
   }
 
   forgetConfirmed(id) {
-    const next = this.confirmed.filter((entry) => entry.id !== id);
-    if (next.length === this.confirmed.length) return;
-    this.confirmed = next;
-    setPref("confirmed", this.confirmed);
+    if (!this.root) return;
+    this.saveConfirmed((entries) => forgetClaim(entries, id));
   }
 
-  // Drops ids that left the document (nothing else prunes the array).
-  pruneConfirmed(present) {
-    const next = this.confirmed.filter((entry) => present.has(entry.id));
-    if (next.length === this.confirmed.length) return false;
-    this.confirmed = next;
-    return true;
+  /** `{ id → done_by }` for the claims the document still shows. */
+  liveClaims() {
+    const live = new Map();
+    for (const item of this.doc ? this.doc.todos : []) {
+      if (item.status === "done" && typeof item.done_by === "string" && item.done_by.startsWith("agent:")) {
+        live.set(item.id, item.done_by);
+      }
+    }
+    return live;
+  }
+
+  /** Drops this project's claims the document no longer shows; `live` maps item
+   *  id → `done_by`. Returns whether anything changed. */
+  pruneConfirmed(live) {
+    const stored = pref("confirmed", {});
+    if (!this.root) {
+      this.confirmed = stored;
+      return false;
+    }
+    const current = confirmedFor(stored, this.root);
+    const kept = pruneClaims(current, live);
+    const changed = kept.length !== current.length;
+    this.confirmed = changed ? confirmedWith(stored, this.root, kept) : stored;
+    return changed;
   }
 
   // The name(s) behind the claims, for the bar: "pi" or "agent".
@@ -1580,9 +1669,9 @@ export default class Todos extends View {
   confirmClaimed(cx) {
     const list = this.claimedList();
     if (!list.length) return;
-    for (const item of list) this.rememberConfirmed(item.id, item.done_at);
+    for (const item of list) this.rememberConfirmed(item);
     this.claimedOpen = false;
-    this.notice = { text: tr("已确认完成 {n} 项", { n: list.length }), tone: "ok" };
+    this.say("已确认完成 {n} 项", { n: list.length }, "ok");
     cx.notify();
   }
 
@@ -1609,7 +1698,7 @@ export default class Todos extends View {
       }
       return touched ? doc : null;
     }, cx);
-    this.notice = { text: tr("已退回 {n} 项，状态改为待办", { n: list.length }), tone: "ok" };
+    this.say("已退回 {n} 项，状态改为待办", { n: list.length }, "ok");
     cx.notify();
   }
 
@@ -1708,13 +1797,17 @@ export default class Todos extends View {
           at, by: "me", text: tr("经人工确认完成（agent {name} 回合结束）", { name }),
         }].slice(-50);
         item.updated = at;
-        // The person just confirmed it: it must not come back as an unconfirmed claim.
-        this.rememberConfirmed(item.id, item.done_at);
         touched = true;
       }
       return touched ? doc : null;
-    }, cx);
-    this.notice = { text: tr("已确认完成 {n} 项", { n: entries.length }), tone: "ok" };
+    }, cx, null, () => {
+      // The person accepted it: it must not come back as an unconfirmed claim.
+      for (const entry of entries) {
+        const item = this.find(entry.id);
+        if (item) this.rememberConfirmed(item);
+      }
+    });
+    this.say("已确认完成 {n} 项", { n: entries.length }, "ok");
     cx.notify();
   }
 
@@ -1761,13 +1854,10 @@ export default class Todos extends View {
       try {
         await this.writeGitignore(root);
         if (this.syncGit === next) {
-          this.notice = {
-            text: next ? tr("已设为同步到 git：.herdr/ 可以提交了") : tr("已设为不入库：.herdr/.gitignore 会忽略整个文件夹"),
-            tone: "ok",
-          };
+          this.say(next ? "已设为同步到 git：.herdr/ 可以提交了" : "已设为不入库：.herdr/.gitignore 会忽略整个文件夹");
         }
       } catch (error) {
-        if (this.syncGit === next) this.notice = { text: tr("切换 git 同步失败：{error}", { error: messageOf(error) }), tone: "danger" };
+        if (this.syncGit === next) this.say("切换 git 同步失败：{error}", { error: messageOf(error) }, "danger");
       }
       cx.notify();
     });
@@ -1781,9 +1871,9 @@ export default class Todos extends View {
         const section = protocolSection(source);
         if (!section) throw new Error(tr("schema.md 里没有协议段"));
         cx.write_to_clipboard(section);
-        this.notice = { text: tr("协议片段已复制"), tone: "ok" };
+        this.say("协议片段已复制", null, "ok");
       } catch (error) {
-        this.notice = { text: tr("复制失败：{error}", { error: messageOf(error) }), tone: "danger" };
+        this.say("复制失败：{error}", { error: messageOf(error) }, "danger");
       }
       this.panel = null;
       cx.notify();
@@ -1800,7 +1890,7 @@ export default class Todos extends View {
       run("tab.new", args);
       this.panel = null;
     } catch (error) {
-      this.notice = { text: tr("打开失败：{error}", { error: messageOf(error) }), tone: "danger" };
+      this.say("打开失败：{error}", { error: messageOf(error) }, "danger");
     }
     cx.notify();
   }
@@ -1849,6 +1939,13 @@ export default class Todos extends View {
       this.sentAt = sent.at;
       const payload = sent;
       cx.timer.after(1, (cx) => this.handleSent(payload, cx));
+    }
+    // A note window (src/note/window.js) handed a draft back: fill this pane's
+    // own box from a timer, so the render stays a read.
+    const draft = shared(NOTE_DRAFT);
+    if (draft && typeof draft.at === "number" && draft.at > this.noteAt) {
+      this.noteAt = draft.at;
+      cx.timer.after(1, (cx) => this.applyNoteDraft(draft, cx));
     }
     const rows = [ui.header(this, t, cx), ...ui.bars(this, t, cx)];
     if (this.creating) {

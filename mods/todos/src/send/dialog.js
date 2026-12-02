@@ -13,8 +13,8 @@ import { div } from "gpui-kit";
 import { v_flex, h_flex, Textarea, TextareaState, Popover } from "gpui-base";
 import { props, closeOverlay, theme, setShared, notify } from "herdr";
 import { appendNote, composeMessage, focusedAgent, installedAgents, sendTo, spaceAgents, activeSpace, startAgent, pref, setPref } from "./index.js";
-import { badge, priorityTone, relTime, factsBlock, identityBlock } from "../ui/index.js";
-import { tr, useLang } from "../i18n/index.js";
+import { badge, priorityTone, relTime, factsBlock, identityBlock, isSubmitChord } from "../ui/index.js";
+import { makeTr } from "../i18n/index.js";
 
 const MAX_ROWS = 5;
 // 5 cards of 34 + 4 gaps of 6; taller picks scroll instead of growing the dialog.
@@ -28,7 +28,8 @@ export class SendDialog {
     this.openCard = null;
     const p = props() ?? {};
     // The overlay window has its own storage: the pane hands over its language.
-    useLang(p.lang);
+    // A translator bound to it keeps the pane's own rendering untouched.
+    this.tr = makeTr(p.lang);
     this.items = Array.isArray(p.items) ? p.items : [];
     this.root = typeof p.root === "string" ? p.root : "";
     this.project = typeof p.project === "string" ? p.project : "";
@@ -46,10 +47,10 @@ export class SendDialog {
     this.program = pref("send.program", "");
     this.loadingPrograms = false;
     // Kept in init, never in render.
-    this.input = TextareaState.new({ placeholder: tr("给 agent 的补充说明（可选）…"), rows: 3 });
+    this.input = TextareaState.new({ placeholder: this.tr("给 agent 的补充说明（可选）…"), rows: 3 });
     this.input.set_auto_grow(3, 5);
     this.input.on("change", (_event, cx) => { this.error = null; cx.notify(); });
-    this.input.on("submit", (event, cx) => { if (event?.modifiers?.platform || event?.modifiers?.control) this.send(cx); });
+    this.input.on("submit", (event, cx) => { if (isSubmitChord(event)) this.send(cx); });
     this.input.focus();
     this.handle = cx.focus_handle();
     cx.timer.after(400, () => { if (!this.closed) this.input.focus(); });
@@ -104,11 +105,11 @@ export class SendDialog {
 
   send(cx) {
     if (this.sending) return;
-    if (!this.items.length) { this.error = tr("没有选中的待办"); cx.notify(); return; }
+    if (!this.items.length) { this.error = this.tr("没有选中的待办"); cx.notify(); return; }
     const text = this.text();
     const newAgent = this.pick === NEW;
     const agent = this.target();
-    if (!newAgent && !agent) { this.error = tr("这个 space 里没有这个 agent 了，改选一个或新开一个"); cx.notify(); return; }
+    if (!newAgent && !agent) { this.error = this.tr("这个 space 里没有这个 agent 了，改选一个或新开一个"); cx.notify(); return; }
     if (newAgent && this.loadingPrograms) { this.loadPrograms(cx); cx.notify(); return; }
     this.sending = true;
     this.error = null;
@@ -118,20 +119,20 @@ export class SendDialog {
         let to = "";
         if (newAgent) {
           const program = this.programOf();
-          if (!program) throw new Error(tr("没有已安装的 agent，请先在 programs.json 里配置"));
+          if (!program) throw new Error(this.tr("没有已安装的 agent，请先在 programs.json 里配置"));
           const where = await startAgent(program, text);
-          to = where === "tab" ? tr("{name}（新标签页）", { name: program.name }) : tr("{name}（右侧分栏）", { name: program.name });
+          to = where === "tab" ? this.tr("{name}（新标签页）", { name: program.name }) : this.tr("{name}（右侧分栏）", { name: program.name });
         } else {
           to = await sendTo(agent.address, text);
         }
         // The panel writes the bookkeeping (status, `sent`, clearing the pick).
         if (this.sentKey) setShared(this.sentKey, { at: Date.now(), ids: this.items.map((item) => item.id), to, text });
         this.sending = false;
-        notify({ title: newAgent ? tr("已在新 agent 里发出") : tr("已发送给 {to}", { to }), body: tr("{n} 项待办", { n: this.items.length }), level: "success" });
+        notify({ title: newAgent ? this.tr("已在新 agent 里发出") : this.tr("已发送给 {to}", { to }), body: this.tr("{n} 项待办", { n: this.items.length }), level: "success" });
         this.close();
       } catch (error) {
         this.sending = false;
-        this.error = String((error && error.message) || error).slice(0, 300) || tr("发送失败");
+        this.error = String((error && error.message) || error).slice(0, 300) || this.tr("发送失败");
         cx.notify();
       }
     });
@@ -147,11 +148,11 @@ export class SendDialog {
       .when(disabled, (el) => el.opacity(0.5))
       .when(!disabled, (el) => el.cursor_pointer().hover((s) => s.opacity(0.88)).on_click(action))
       .child(label);
-    const targetLabel = newAgent ? tr("新开一个 agent") : agent ? `${nameOf(agent)} (${agent.address})` : tr("选一个 agent");
+    const targetLabel = newAgent ? this.tr("新开一个 agent") : agent ? `${nameOf(agent)} (${agent.address})` : this.tr("选一个 agent");
     // A picked todo is one card: a single raised surface with a hairline divider
     // between the face and the expanded detail, so the detail never reads as a
     // separate box floating under it.
-    const whoOf = (value) => !value ? "" : value === "me" ? tr("我") : String(value).replace(/^agent:/, "");
+    const whoOf = (value) => !value ? "" : value === "me" ? this.tr("我") : String(value).replace(/^agent:/, "");
     // Comments sit on one text column, aligned with 备注: the label column (30)
     // A comment is a bubble (round 8, one step off the card, hairline border) with
     // no avatar: the label column (30) shows 评论 once and keeps the indent, so the
@@ -161,7 +162,7 @@ export class SendDialog {
       if (!list.length) return [];
       return list.map((entry, i) => h_flex().id(`todos-send-comment-${item.id}-${i}`).flex_none()
         .gap(6).items_start().pt(5)
-        .child(div().flex_none().w(30).pt(5).text_size(11).line_height(1.45).text_color(t.dim).child(i === 0 ? tr("评论") : ""))
+        .child(div().flex_none().w(30).pt(5).text_size(11).line_height(1.45).text_color(t.dim).child(i === 0 ? this.tr("评论") : ""))
         .child(div().flex_1().min_w(0).px(8).py(5).rounded(8)
           .bg(t.background).border_1().border_color(t.border)
           .child(h_flex().flex_none().gap(6).items_center()
@@ -173,13 +174,13 @@ export class SendDialog {
     const expanded = (item, index) => {
       const facts = factsBlock(item, t);
       const identity = identityBlock(item, t);
-      const status = STATUS_WORD[item.status] ? tr(STATUS_WORD[item.status]) : String(item.status || "");
+      const status = STATUS_WORD[item.status] ? this.tr(STATUS_WORD[item.status]) : String(item.status || "");
       return v_flex().id(`todos-send-detail-${index}`).flex_none().px(10).pt(7).pb(8).gap(5)
         .border_t(1).border_color(t.border)
         // Primary first: what the person wrote. Note and comments share one left
         // edge (label column 30 + gap 6), so the text blocks line up.
         .when(Boolean(item.note), (el) => el.child(h_flex().flex_none().gap(6).items_start()
-          .child(div().flex_none().w(30).text_size(11).line_height(1.45).text_color(t.dim).child(tr("备注")))
+          .child(div().flex_none().w(30).text_size(11).line_height(1.45).text_color(t.dim).child(this.tr("备注")))
           .child(div().flex_1().min_w(0).text_size(11).line_height(1.45).text_color(t.muted).child(item.note))))
         .children(commentBlock(item))
         // Secondary last, on the card's bottom edge: one quiet line, no rows.
@@ -220,16 +221,16 @@ export class SendDialog {
       })
       // title + how many
       .child(h_flex().flex_none().items_center().gap(8)
-        .child(div().flex_none().text_size(15).font_semibold().child(tr("发送给 Agent")))
+        .child(div().flex_none().text_size(15).font_semibold().child(this.tr("发送给 Agent")))
         .child(div().flex_none().h(18).px(6).flex().items_center().rounded(5).bg(t.raised)
-          .text_size(11).text_color(t.muted).child(tr("已选 {n} 项", { n: this.items.length })))
+          .text_size(11).text_color(t.muted).child(this.tr("已选 {n} 项", { n: this.items.length })))
         .child(div().flex_1())
         .child(div().flex_none().text_size(11).text_color(t.dim).child("Esc")))
       // the picked todos: read-only cards, same language as the panel rows
       // The picked todos own the space: they are what the dialog is about.
       .child(v_flex().id("todos-send-items").flex_1().min_h(0).gap(6).overflow_y_scroll()
         .children(shown.map((item, index) => card(item, index)))
-        .when(rest > 0, (el) => el.child(div().flex_none().h(16).text_size(11).text_color(t.dim).child(tr("…等 {n} 项", { n: this.items.length })))))
+        .when(rest > 0, (el) => el.child(div().flex_none().h(16).text_size(11).text_color(t.dim).child(this.tr("…等 {n} 项", { n: this.items.length })))))
       // The note: no label, a plain textarea — the same shape as reviewer's
       // Ask about. It stays secondary by being short, not by being labelled.
       .child(div().flex_none().on_mouse_down("left", (_event, cx) => cx.stop_propagation())
@@ -237,7 +238,7 @@ export class SendDialog {
           .bg(t.background).text_size(12.5).text_color(t.foreground)))
       // target
       .child(h_flex().flex_none().items_center().gap(8)
-        .child(div().flex_none().text_size(11.5).text_color(t.dim).child(tr("发给")))
+        .child(div().flex_none().text_size(11.5).text_color(t.dim).child(this.tr("发给")))
         .child(Popover.new("todos-send-to").open(this.choosing).on_open_change((open, cx) => { this.choosing = open; cx.notify(); })
           .trigger(h_flex().id("todos-send-to-box").h(26).min_w(180).max_w(300).px(8).gap(6).items_center().rounded(7)
             .border_1().border_color(this.choosing ? t.accent : t.border).bg(t.background)
@@ -247,7 +248,7 @@ export class SendDialog {
           .content(v_flex().mt(4).min_w(280).p(4).rounded(8).border_1().border_color(t.border).bg(t.popover).shadow_md()
             .children(list.map((a) => row(`todos-send-to-${a.address}`, `${nameOf(a)} (${a.address})`, a.address === this.pick,
               (_event, cx) => { this.choosing = false; this.pickTarget(a.address, cx); })))
-            .child(row("todos-send-to-new", tr("新开一个 agent"), newAgent, (_event, cx) => { this.choosing = false; this.pickTarget(NEW, cx); }))))
+            .child(row("todos-send-to-new", this.tr("新开一个 agent"), newAgent, (_event, cx) => { this.choosing = false; this.pickTarget(NEW, cx); }))))
         .when(newAgent, (el) => el.child(h_flex().flex_none().gap(4).items_center()
           .children((this.loadingPrograms || !this.programs.length ? [] : this.programs).map((program) =>
             h_flex().id(`todos-send-program-${program.key}`).h(26).px(8).items_center().rounded(6).text_size(11)
@@ -256,8 +257,8 @@ export class SendDialog {
               .cursor_pointer().hover((s) => s.bg(t.hover))
               .on_click((_event, cx) => { this.program = program.key; setPref("send.program", program.key); cx.notify(); })
               .child(program.name || program.key)))
-          .when(this.loadingPrograms, (inner) => inner.child(div().text_size(11).text_color(t.dim).child(tr("读取 agent 列表…"))))
-          .when(!this.loadingPrograms && !this.programs.length, (inner) => inner.child(div().text_size(11).text_color(t.dim).child(tr("没有已安装的 agent"))))))
+          .when(this.loadingPrograms, (inner) => inner.child(div().text_size(11).text_color(t.dim).child(this.tr("读取 agent 列表…"))))
+          .when(!this.loadingPrograms && !this.programs.length, (inner) => inner.child(div().text_size(11).text_color(t.dim).child(this.tr("没有已安装的 agent"))))))
         .child(div().flex_1()))
       // mark + actions
       .child(h_flex().flex_none().items_center().gap(8).pt(2)
@@ -272,11 +273,11 @@ export class SendDialog {
             .child(div().text_size(9).line_height(1)
               .text_color(this.mark ? (t.accent_foreground || t.background) : t.muted)
               .child(this.mark ? "✓" : "")))
-          .child(div().flex_none().text_size(12).text_color(t.muted).child(tr("发送后置为进行中"))))
-        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(tr("⌘Enter 发送"))))
+          .child(div().flex_none().text_size(12).text_color(t.muted).child(this.tr("发送后置为进行中"))))
+        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(this.tr("⌘Enter 发送"))))
       .when(Boolean(this.error), (el) => el.child(div().id("todos-send-error").flex_none().min_w(0).text_size(11.5).text_color(t.ansi1).child(this.error)))
       .child(h_flex().flex_none().items_center().gap(8).justify_end()
-        .child(button("todos-send-cancel", tr("取消"), false, () => this.close(), this.sending))
-        .child(button("todos-send-go", this.sending ? tr("发送中…") : tr("发送"), true, (_event, cx) => this.send(cx), this.sending)));
+        .child(button("todos-send-cancel", this.tr("取消"), false, () => this.close(), this.sending))
+        .child(button("todos-send-go", this.sending ? this.tr("发送中…") : this.tr("发送"), true, (_event, cx) => this.send(cx), this.sending)));
   }
 }

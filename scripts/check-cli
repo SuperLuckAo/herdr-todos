@@ -7,7 +7,10 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CLI="${1:-$HERE/../bin/todo}"
 TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
+# 错误路径的场景目录必须落在 $TMP 之外：$TMP 自己有 .herdr/todos.json，
+# 从子目录向上找会命中它，场景就被污染了。
+ERR_ROOT="$(mktemp -d)"
+trap 'rm -rf "$TMP" "$ERR_ROOT"' EXIT
 
 cd "$TMP"
 "$CLI" init >/dev/null
@@ -102,5 +105,54 @@ assert sum(1 for i in arch["todos"] if i["title"] == "临时修复 X") == 2, arc
 print("PASS archive-add：--force 允许同名再存一条")
 PY
 
+
+# 错误路径：退出码 2（文件缺失/不可解析）与 1（引用/参数错误）是脚本化调用的契约，
+# 不只看提示文案，也看退出码本身。每个场景独立目录，不复用上面的 TMP 状态。
+expect_failure() {
+  local want_code="$1" want_text="$2" workdir="$3" label="$4"
+  shift 4
+  local out code
+  set +e
+  out="$(cd "$workdir" && "$@" 2>&1)"
+  code=$?
+  set -e
+  if [ "$code" != "$want_code" ]; then
+    echo "FAIL ${label}：期望退出码 ${want_code}，实际 ${code}（${out}）"; exit 1
+  fi
+  case "$out" in
+    *"$want_text"*) ;;
+    *) echo "FAIL ${label}：提示里没有「${want_text}」（${out}）"; exit 1 ;;
+  esac
+}
+
+EMPTY_DIR="$(mktemp -d "$ERR_ROOT/empty.XXXXXX")"
+BROKEN_DIR="$(mktemp -d "$ERR_ROOT/broken.XXXXXX")"
+mkdir -p "$BROKEN_DIR/.herdr" && printf '{broken' > "$BROKEN_DIR/.herdr/todos.json"
+SCHEMA_DIR="$(mktemp -d "$ERR_ROOT/schema.XXXXXX")"
+mkdir -p "$SCHEMA_DIR/.herdr"
+printf '%s' '{"schema":2,"project":"x","todos":[]}' > "$SCHEMA_DIR/.herdr/todos.json"
+ONE_DIR="$(mktemp -d "$ERR_ROOT/one.XXXXXX")"
+(cd "$ONE_DIR" && "$CLI" init >/dev/null && "$CLI" add "唯一一条" >/dev/null)
+
+expect_failure 2 "找不到待办文件" "$EMPTY_DIR" "list 缺文件" "$CLI" list
+expect_failure 2 "找不到待办文件" "$EMPTY_DIR" "add 缺文件" "$CLI" add "随便一条"
+expect_failure 2 "JSON 非法" "$BROKEN_DIR" "list 坏 JSON" "$CLI" list
+expect_failure 2 "schema 为 2" "$SCHEMA_DIR" "list schema 2" "$CLI" list
+TODO_LANG=en expect_failure 2 "todo file not found" "$EMPTY_DIR" "英文缺文件" "$CLI" list
+expect_failure 1 "找不到条目" "$ONE_DIR" "越界引用" "$CLI" done '#99'
+# 参数错误的退出码统一是 1（身份解析曾经是 2，脚本按码分支会拿不到一致契约）。
+expect_failure 1 "--by 只能是" "$ONE_DIR" "--by 非法" "$CLI" comment '#1' "x" --by bad
+expect_failure 1 "--rm 不能再给评论文本" "$ONE_DIR" "comment --rm 带文本" \
+  "$CLI" comment '#1' "会被默默丢掉的文本" --rm --index 0
+
+# 负数清理是无效参数：必须拒绝，且归档一个字节都不能少（`--prune -1` 曾把整个归档删光）。
+ARCH_DIR="$(mktemp -d "$ERR_ROOT/arch.XXXXXX")"
+(cd "$ARCH_DIR" && "$CLI" init >/dev/null && "$CLI" add "归档保留" >/dev/null && "$CLI" archive '#1' >/dev/null)
+ARCH_BEFORE="$(cat "$ARCH_DIR/.herdr/archive.json")"
+expect_failure 1 "--prune 不能是负数" "$ARCH_DIR" "archived --prune -1" "$CLI" archived --prune -1
+expect_failure 1 "--keep 不能是负数" "$ARCH_DIR" "archived --keep -5" "$CLI" archived --keep -5
+if [ "$(cat "$ARCH_DIR/.herdr/archive.json")" != "$ARCH_BEFORE" ]; then
+  echo "FAIL 负数清理：归档被改动了"; exit 1
+fi
 
 echo "check-cli ok"

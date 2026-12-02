@@ -8,24 +8,76 @@ DIR="$(cd "$(dirname "$0")/.." && pwd)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/node_modules/herdr" "$TMP/node_modules/gpui-kit" "$TMP/node_modules/gpui-base"
-cp "$DIR"/main.js "$TMP"/
-cp -R "$DIR"/src "$TMP"/src
+cp -R "$DIR"/mods/todos/. "$TMP"/
 echo '{"type":"module"}' > "$TMP/package.json"
 
 cat > "$TMP/node_modules/gpui-kit/index.js" <<'EOF'
-const node = () => new Proxy(function () {}, {
-  get: (_t, k) => (k === "then" ? undefined : k === Symbol.toPrimitive ? () => "" : node()),
-  apply: () => node(),
+// `__ids` records every `.id("…")` a render reaches, so the probe can assert
+// which buttons and bars the tree actually contains.
+export const __ids = [];
+// `__texts` records the id and body of every rich-text view, so the probe can
+// tell a markdown rendering apart from a plain text leaf.
+export const __texts = [];
+// `__clicks` keeps the click handler of each id'd element, so the probe can press
+// a button a render built instead of only seeing that it exists.
+export const __clicks = {};
+let lastKey = "";
+// One proxy per element: it remembers the id it carries, so `on_click` can be
+// filed under it (a nested child inherits the parent's id until it sets its own).
+const node = (id) => new Proxy(function () {}, {
+  get: (_t, k) => {
+    if (k === "then") return undefined;
+    if (k === Symbol.toPrimitive) return () => "";
+    lastKey = String(k);
+    return node(id);
+  },
+  apply: (_t, _self, args) => {
+    const called = lastKey;
+    if (called === "id" && typeof args[0] === "string") { __ids.push(args[0]); return node(args[0]); }
+    if (called === "on_click" && id && typeof args[0] === "function") __clicks[id] = args[0];
+    // The shell refuses a null child; so must the stub, or a render that throws
+    // only in the app (`messageRow() -> null`) sails through here.
+    if (called === "child" && args.length > 0 && (args[0] === null || args[0] === undefined)) {
+      throw new Error("child(value) expects an element, a string, or an entity from cx.new(Class, props)");
+    }
+    // A real tree skips `.when`'s builder when the condition is false; the probe
+    // walks it when true, so conditional buttons are visible to the assertions.
+    if (called === "when" && args[0] && typeof args[1] === "function") args[1](node(id));
+    return node(id);
+  },
 });
-const N = node();
+const N = node(null);
+// Rich text lives in gpui-base; its body is recorded next to `__ids` so the probe
+// reads every view a render built from a single import. `.selectable()` and
+// friends chain on the shared proxy and change nothing the probe asserts.
+const recordText = (id, text) => {
+  __ids.push(id);
+  __texts.push([id, String(text)]);
+  return N;
+};
+export const TextView = { html: recordText, markdown: recordText };
 export const div = N, svg = N, image = N, hsv = N, View = class {};
 export default N;
 EOF
-cp "$TMP/node_modules/gpui-kit/index.js" "$TMP/node_modules/gpui-base/index.js"
-cat >> "$TMP/node_modules/gpui-base/index.js" <<'EOF'
-const fakeState = () => ({ value: () => "", set_value() {}, on() {}, focus() {}, set_auto_grow() {}, release() {} });
-export const h_flex = N, v_flex = N, Input = N, Textarea = N, Popover = N;
-export const InputState = { new: fakeState }, TextareaState = { new: fakeState };
+cat > "$TMP/node_modules/gpui-base/index.js" <<'EOF'
+// Shares gpui-kit's proxy and its `__ids` recorder: bars are v_flex, so their ids
+// must land in the same array the probe asserts on.
+export * from "gpui-kit";
+import * as kit from "gpui-kit";
+const N = kit.div;
+// Records its handlers so the probe can assert what a state is wired to
+// (`bindSubmit` attaches the ⌘Enter path; nothing else would show up in a tree),
+// and keeps its value, so a save hands over what the editor holds.
+const fakeState = (options = {}) => {
+  let current = typeof options.value === "string" ? options.value : "";
+  return {
+    handlers: {}, value: () => current, set_value(next) { current = String(next ?? ""); },
+    focus() {}, set_auto_grow() {}, release() {},
+    on(event, handler) { this.handlers[event] = handler; return true; },
+  };
+};
+export const h_flex = N, v_flex = N, Input = N, Textarea = N, Editor = N, Popover = N;
+export const InputState = { new: fakeState }, TextareaState = { new: fakeState }, EditorState = { new: fakeState };
 EOF
 cat > "$TMP/node_modules/herdr/index.js" <<'EOF'
 const node = () => new Proxy(function () {}, {
@@ -34,16 +86,33 @@ const node = () => new Proxy(function () {}, {
 const N = node();
 export const theme = () => new Proxy({}, { get: () => "#000" });
 export const props = () => globalThis.__PROPS__ ?? {};
-export const pref = () => ""; export const setPref = () => {}; export const setShared = () => {};
-export const shared = () => undefined; export const closeOverlay = () => {}; export const notify = () => {};
+export const pref = () => ""; export const setPref = () => {};
+// `shared` is the one channel between a pane and the window it opened: the probes
+// drive both directions through it (a note window's request and the pane's answer).
+const sharedStore = new Map();
+export const shared = (key) => sharedStore.get(key);
+export const setShared = (key, value) => { sharedStore.set(key, value); return null; };
+export const notify = () => {};
 export const nextCommand = () => false;
 export const agents = () => []; export const knownAgents = () => []; export const spaces = () => [];
 export const focused = () => null; export const focusedAgent = () => null; export const activeSpace = () => null;
 export const spaceAgents = () => []; export const home = () => "/tmp"; export const settings = () => ({});
 export const panes = () => []; export const watchFolder = async () => new Promise(() => {});
-export const readTextFile = async () => null; export const writeTextFile = async () => null;
+// Writes land in `globalThis.__FILES__`, so the probe can check what the CAS path
+// actually put on disk and what a window's save did (or did not) write.
+export const readTextFile = async (path) => (globalThis.__FILES__ && Object.prototype.hasOwnProperty.call(globalThis.__FILES__, path) ? globalThis.__FILES__[path] : null);
+export const writeTextFile = async (path, value) => {
+  globalThis.__FILES__ = globalThis.__FILES__ || {};
+  globalThis.__FILES__[path] = value;
+  return null;
+};
 export const exec = async () => ({ code: 0, stdout: "" });
-export const hc = () => {}; export const run = () => {}; export const openOverlay = () => {};
+export const hc = () => {}; export const run = () => {};
+// Every overlay spec a render asked for, and every overlay closed, in order.
+export const __overlays = [];
+export const __closed = [];
+export const openOverlay = (spec) => { __overlays.push(spec); return `overlay-${__overlays.length}`; };
+export const closeOverlay = (id) => { __closed.push(id); return null; };
 export const layout = N; export const appHome = () => "/tmp";
 export default N;
 EOF
@@ -86,22 +155,36 @@ cat > "$TMP/probe-pane.mjs" <<'EOF'
 // switches the filter) and the normal list with a selection, plus the expanded
 // archive card. Catches missing identifiers in code paths only the archive uses.
 globalThis.__PROPS__ = {};
+const prefStore = new Map();
+globalThis.localStorage = {
+  getItem: (key) => (prefStore.has(key) ? prefStore.get(key) : null),
+  setItem: (key, value) => { prefStore.set(key, String(value)); },
+  removeItem: (key) => { prefStore.delete(key); },
+};
 const cx = {
   spawn: async (fn) => { await fn(cx); },
-  timer: { after: (_ms, fn) => fn(), every: () => ({ cancel() {} }) },
+  // The real runtime hands the callback its own cx; a probe that dropped it would
+  // hide a method that forgets this call is the one passing it.
+  timer: { after: (_ms, fn) => fn(cx), every: () => ({ cancel() {} }) },
   focus_handle: () => ({}), notify: () => {}, write_to_clipboard: () => {}, stop_propagation: () => {},
 };
 const { default: Todos } = await import("./main.js");
 const { parseDoc } = await import("./src/store/index.js");
+const { __ids, __texts } = await import("gpui-kit");
 const now = new Date().toISOString();
 const todosDoc = { schema: 1, project: "probe", updated: now, todos: [
   { id: "t1", title: "未归档条目", note: "", status: "todo", priority: "p1", due: "2026-11-10",
-    tags: ["ui"], owner: null, created: now, updated: now, done_at: null, sent: [], created_by: "me" },
+    tags: ["ui"], owner: null, created: now, updated: now, done_at: null, sent: [], created_by: "me",
+    comments: [{ at: now, by: "me", text: "**粗体** 评论" }] },
+  { id: "t2", title: "agent 说完成了", note: "", status: "done", priority: "p2", due: null,
+    tags: [], owner: null, created: now, updated: now, done_at: now, sent: [], created_by: "agent:pi",
+    doing_by: null, done_by: "agent:pi", comments: [] },
 ]};
 const archiveDoc = { schema: 1, project: "probe", updated: now, todos: [
   { id: "a1", title: "已归档条目", note: "归档备注", status: "done", priority: "p2", due: null,
     tags: ["api"], owner: null, created: now, updated: now, done_at: now, sent: [],
-    created_by: "me", done_by: "me", archived_at: now, archived_by: "me", archived_from: "done" },
+    created_by: "me", done_by: "me", archived_at: now, archived_by: "me", archived_from: "done",
+    comments: [{ at: now, by: "me", text: "归档后的评论" }] },
 ]};
 try {
   const view = new Todos();
@@ -117,21 +200,140 @@ try {
   view.history = true;
   view.render(cx);
   view.open("a1", cx); view.render(cx);
+  // 备注与评论正文走 markdown 视图，空文本不得建视图（空备注留在空态）。
+  if (!__texts.some(([id, text]) => id === "todo-note-md-a1" && text === "归档备注")) throw new Error("备注没有走 markdown 视图");
+  if (!__texts.some(([id, text]) => id === "todo-comment-md-a1-0" && text === "归档后的评论")) throw new Error("归档评论没有走 markdown 视图");
+  if (__ids.some((id) => String(id).startsWith("todo-comment-del-a1-"))) throw new Error("归档条目出现了删除评论按钮");
   view.selected.add("a1"); view.render(cx);
   // 历史 also sends: opening the dialog must not early-return there.
   view.openSend(cx);
   view.markSent(["a1"], "pi", "probe", cx);
   view.history = false;
-  view.selected.clear(); view.selected.add("t1"); view.render(cx);
-  view.open("t1", cx); view.render(cx);
-  // A done-by-agent card draws its footer + run popover.
+  view.selected.clear(); view.selected.add("t1"); __ids.length = 0; view.render(cx);
+  // 归档是用户操作，且只对完成项：选中待办项时按钮不出现。
+  if (__ids.includes("todos-bulk-archive")) throw new Error("选中待办项时出现了归档按钮");
+  view.selected.clear(); view.selected.add("t2"); __ids.length = 0; view.render(cx);
+  if (!__ids.includes("todos-bulk-archive")) throw new Error("选中完成项时没有归档按钮");
+  // 未确认的 agent 完成项出确认条，确认过的同一项不再出。
+  if (!__ids.includes("todos-claimed")) throw new Error("未确认的 agent 完成项没有确认条");
+  view.confirmed = { "/tmp/probe": [{ id: "t2", done_by: "agent:pi" }] };
+  __ids.length = 0; view.render(cx);
+  if (__ids.includes("todos-claimed")) throw new Error("已确认的 agent 完成项又出现了确认条");
+  // 提示消息在渲染时翻译：切语言后，已经显示的那条也要跟着切。
+  const { setLang } = await import("./src/i18n/index.js");
+  view.say("已归档 {n} 项", { n: 3 });
+  if (view.noticeText() !== "已归档 3 项") throw new Error("提示消息没有按中文渲染");
+  setLang("en");
+  if (view.noticeText() !== "Archived 3 item(s)") throw new Error("切换语言后提示消息没有跟着切");
+  __ids.length = 0; view.render(cx);
+  if (!__ids.includes("todos-notice")) throw new Error("提示条没有渲染");
+  setLang("zh");
+  view.notice = null;
+  view.selected.clear();
   view.open("t2", cx); view.render(cx);
   view.runOpen = "t2"; view.render(cx);
   view.runOpen = null;
   // Every section folded is a state of its own.
   view.openGroup = "-"; view.render(cx);
   view.openGroup = "todo";
-  console.log("PASS 归档视图 / 展开详情 / 多选条渲染通过");
+  // Every multi-line draft goes through `noteEditor`, which is the only place
+  // that names the control: if a call site drifts off the seam, its id leaves
+  // the tree and this fails. Enter-newline / ⌘Enter-submit cannot be asserted
+  // here (the stub has no keys), so those stay on the manual list.
+  view.startCreate(cx); __ids.length = 0; view.render(cx);
+  if (!__ids.includes("todos-create-note")) throw new Error("新建备注框没有渲染");
+  if (typeof view.createForm.note.handlers.submit !== "function") throw new Error("新建备注没有绑定 ⌘Enter 提交");
+  view.cancelCreate(cx);
+  view.beginEdit("t1", cx); __ids.length = 0; view.render(cx);
+  if (!__ids.includes("todo-edit-note-t1")) throw new Error("编辑备注框没有渲染");
+  const edit = view.edits.get("t1");
+  if (typeof edit.note.handlers.submit !== "function") throw new Error("编辑备注没有绑定 ⌘Enter 提交");
+  // 备注走 noteEditor（它自己带 -expand 手把），评论不再走：那条路是单行输入框。
+  if (!__ids.includes("todo-edit-note-t1-expand")) throw new Error("备注的 ⤢ 手把没有渲染");
+  if (typeof edit.comment.handlers.submit !== "function") throw new Error("评论框没有绑定 Enter 发送");
+  view.editing = null; view.expanded = "t1"; __ids.length = 0; view.render(cx);
+  if (!__ids.includes("todo-comment-input-t1")) throw new Error("评论输入框没有渲染");
+  if (__ids.includes("todo-comment-input-t1-expand")) throw new Error("评论框又变回多行 noteEditor 了");
+  if (!__ids.includes("todo-comment-expand-t1")) throw new Error("评论的 ⤢ 按钮没有渲染");
+  if (!__texts.some(([id, text]) => id === "todo-comment-md-t1-0" && text.includes("**"))) throw new Error("评论正文没有走 markdown 视图");
+  // t1 的备注是空的：空态必须不出 md 视图，否则详情会多出一条空行。
+  if (__ids.includes("todo-note-md-t1")) throw new Error("空备注也建了 markdown 视图");
+  if (__ids.includes("todo-note-md-t2")) throw new Error("空备注也建了 markdown 视图");
+  view.expanded = null;
+  // ---- 备注/评论的 ⤢ 手把：每处都开成可拖动的备注窗口 ------------------------
+  const herdr = await import("herdr");
+  const kit = await import("gpui-kit");
+  const press = (id) => {
+    const handler = kit.__clicks[id];
+    if (typeof handler !== "function") throw new Error(`⤢ 按钮 ${id} 不存在或没绑定点击`);
+    handler({}, cx);
+    return herdr.__overlays[herdr.__overlays.length - 1];
+  };
+  view.startCreate(cx); __ids.length = 0; view.render(cx);
+  const createWindow = press("todos-create-note-expand");
+  if (createWindow.kind !== "window" || createWindow.key !== "todos-note") throw new Error("新建备注的 ⤢ 没有开成可拖动的窗口");
+  if (createWindow.width !== 620 || createWindow.height !== 460) throw new Error("备注窗口的尺寸不对");
+  if (createWindow.props.dialog !== "note" || createWindow.props.root !== "/tmp/probe") throw new Error("备注窗口的 props 不全");
+  if (createWindow.props.mode !== "create" || createWindow.props.id !== "") throw new Error("新建备注的 ⤢ 没有开成 create 窗口");
+  view.cancelCreate(cx);
+  view.beginEdit("t1", cx); __ids.length = 0; view.render(cx);
+  const editWindow = press("todo-edit-note-t1-expand");
+  if (editWindow.props.mode !== "edit" || editWindow.props.id !== "t1") throw new Error("编辑备注的 ⤢ 没有带上条目 id");
+  view.editing = null; view.expanded = "t1"; __ids.length = 0; view.render(cx);
+  const commentWindow = press("todo-comment-expand-t1");
+  if (commentWindow.props.mode !== "comment" || commentWindow.props.id !== "t1") throw new Error("评论框的 ⤢ 没有开成 comment 窗口");
+  view.expanded = null;
+  // ---- 提交键：评论 Enter 直接发送，备注要 ⌘/Ctrl+Enter --------------------
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  if (view.busy) throw new Error("面板还卡在上一次写入里");
+  const file = () => globalThis.__FILES__["/tmp/probe/.herdr/todos.json"];
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+  globalThis.__FILES__ = { "/tmp/probe/.herdr/todos.json": todosText };
+  view.beginEdit("t1", cx);
+  const box = view.edits.get("t1");
+  box.comment.set_value("Enter 直接发送");
+  box.comment.handlers.submit({}, cx);
+  await tick();
+  if (!file().includes("Enter 直接发送")) throw new Error("评论的 Enter 不再直接发送（又被 ⌘Enter 卡住了）");
+  box.note.set_value("备注要 ⌘Enter");
+  const beforeNote = file();
+  box.note.handlers.submit({}, cx);
+  await tick();
+  if (file() !== beforeNote) throw new Error("备注被不带修饰键的 Enter 提交了");
+  box.note.handlers.submit({ modifiers: { platform: true } }, cx);
+  await tick();
+  if (!file().includes("备注要 ⌘Enter")) throw new Error("备注的 ⌘Enter 没有提交");
+  // ---- ⤢ 窗口只交回草稿：放回自己的输入框，一个字节都不写 --------------------
+  const { NOTE_DRAFT } = await import("./src/note/window.js");
+  const beforeDraft = file();
+  view.startCreate(cx);
+  view.applyNoteDraft({ at: 8001, root: "/tmp/probe", mode: "create", id: "", text: "窗口里写的草稿" }, cx);
+  if (view.createForm.note.value() !== "窗口里写的草稿") throw new Error("新建的窗口草稿没有回到新建备注框");
+  view.cancelCreate(cx);
+  view.beginEdit("t1", cx);
+  view.applyNoteDraft({ at: 8002, root: "/tmp/probe", mode: "edit", id: "t1", text: "窗口里写的备注" }, cx);
+  if (view.edits.get("t1").note.value() !== "窗口里写的备注") throw new Error("编辑的窗口草稿没有回到备注框");
+  view.applyNoteDraft({ at: 8003, root: "/tmp/probe", mode: "comment", id: "t1", text: "窗口里写的评论" }, cx);
+  if (view.edits.get("t1").comment.value() !== "窗口里写的评论") throw new Error("评论的窗口草稿没有回到评论框");
+  // 一拍之后再查文件：回填如果偷偷走 CAS，那是异步的，立即查会漏。
+  await tick();
+  if (file() !== beforeDraft) throw new Error("回填草稿却写了文件");
+  // 别的项目的窗口、已经关掉的输入框：一个忽略、一个提示，都不落盘。
+  view.applyNoteDraft({ at: 8004, root: "/tmp/other", mode: "edit", id: "t1", text: "别处来的" }, cx);
+  if (view.edits.get("t1").note.value() !== "窗口里写的备注") throw new Error("别的项目的草稿被填进了备注框");
+  view.closeDetail(cx);
+  view.notice = null;
+  view.applyNoteDraft({ at: 8005, root: "/tmp/probe", mode: "comment", id: "t1", text: "没处可放" }, cx);
+  if (!view.notice || view.notice.source !== "那个编辑框已经关掉了") throw new Error("找不到输入框时没有提示");
+  if (file() !== beforeDraft) throw new Error("没有输入框时却写了文件");
+  // 渲染里接住窗口交回的草稿：读水位 → 记 watermark → 下一拍放进输入框。
+  view.beginEdit("t1", cx);
+  herdr.setShared(NOTE_DRAFT, { at: 8006, root: "/tmp/probe", mode: "comment", id: "t1", text: "渲染时接住的" });
+  view.render(cx);
+  await tick();
+  if (view.edits.get("t1").comment.value() !== "渲染时接住的") throw new Error("渲染没有接住窗口交回的草稿");
+  if (file() !== beforeDraft) throw new Error("接住草稿却写了文件");
+  console.log("PASS 归档视图 / 展开详情 / 多选条 / 归档门槛 / 确认条 / 窗口回填渲染通过");
 } catch (error) {
   console.log("FAIL", error.message);
   console.log((error.stack || "").split("\n").slice(1, 5).join("\n"));
@@ -139,5 +341,72 @@ try {
 }
 EOF
 
-cd "$TMP" && node probe.mjs && node probe-pane.mjs
+cat > "$TMP/probe-note.mjs" <<'EOF'
+// The 备注/评论 window on its own: it renders, ⌘Enter hands the draft to the pane
+// on `NOTE_DRAFT` and closes the window — it writes nothing itself.
+globalThis.__PROPS__ = { dialog: "note", root: "/tmp", mode: "edit", id: "t1", text: "初稿", lang: "zh", overlay: "o1" };
+const cx = {
+  spawn: async (fn) => { await fn(cx); },
+  // Only the deferred work (1ms) runs here: the 300ms focus would fire out of
+  // order in a stub with no clock.
+  timer: { after: (ms, fn) => { if (ms <= 1) fn(cx); } },
+  focus_handle: () => ({ focus() {} }), notify: () => {}, write_to_clipboard: () => {}, stop_propagation: () => {},
+};
+const kit = await import("gpui-kit");
+const herdr = await import("herdr");
+const note = await import("./src/note/window.js");
+const { NoteWindow, NOTE_DRAFT } = note;
+const lastClosed = () => herdr.__closed[herdr.__closed.length - 1];
+const files = () => JSON.stringify(globalThis.__FILES__ || {});
+try {
+  const window1 = new NoteWindow();
+  window1.init({}, cx);
+  kit.__ids.length = 0;
+  window1.render(cx);
+  for (const id of ["todos-note-window", "todos-note-save", "todos-note-cancel"]) {
+    if (!kit.__ids.includes(id)) throw new Error(`窗口少了 ${id}`);
+  }
+  if (typeof window1.input.handlers.submit !== "function") throw new Error("窗口没有绑定 ⌘Enter 回填");
+  // 窗口只搬运草稿：不再有回话通道、没有错误条。
+  if ("NOTE_ANSWER" in note) throw new Error("窗口还留着 NOTE_ANSWER 回话通道");
+  // ⌘Enter（经 bindSubmit）把草稿交出去，带上 mode / id / root，然后关窗。
+  const before = files();
+  window1.save(cx);
+  const draft = herdr.shared(NOTE_DRAFT);
+  if (!draft || draft.text !== "初稿") throw new Error("回填没有把草稿交出去");
+  if (draft.mode !== "edit" || draft.id !== "t1" || draft.root !== "/tmp") throw new Error("草稿少了 mode / id / root");
+  if (lastClosed() !== "o1") throw new Error("回填后窗口没有关");
+  if (files() !== before) throw new Error("窗口回填却写了文件");
+  // 评论窗口：同一份草稿，带 comment 模式；空内容也照样交回（清空是合法的，
+  // 由主窗口的输入框接着编辑）。
+  globalThis.__PROPS__ = { dialog: "note", root: "/tmp", mode: "comment", id: "t1", text: "", lang: "zh", overlay: "o2" };
+  const window2 = new NoteWindow();
+  window2.init({}, cx);
+  window2.render(cx);
+  window2.input.set_value("评论草稿");
+  window2.save(cx);
+  const commentDraft = herdr.shared(NOTE_DRAFT);
+  if (!commentDraft || commentDraft.text !== "评论草稿") throw new Error("评论窗口没有把草稿交出去");
+  if (commentDraft.mode !== "comment" || commentDraft.id !== "t1") throw new Error("评论草稿的模式 / id 不对");
+  if (lastClosed() !== "o2") throw new Error("评论窗口回填后没有关");
+  if (files() !== before) throw new Error("评论窗口回填却写了文件");
+  // 新建窗口：允许空内容（就是把草稿清空）。
+  globalThis.__PROPS__ = { dialog: "note", root: "/tmp", mode: "create", id: "", text: "   ", lang: "zh", overlay: "o3" };
+  const window3 = new NoteWindow();
+  window3.init({}, cx);
+  window3.save(cx);
+  const blankDraft = herdr.shared(NOTE_DRAFT);
+  if (!blankDraft || blankDraft.text !== "   " || blankDraft.mode !== "create" || blankDraft.id !== "") throw new Error("新建窗口的空白草稿没有交回");
+  if (lastClosed() !== "o3") throw new Error("新建窗口回填后没有关");
+  if (files() !== before) throw new Error("新建窗口回填却写了文件");
+  console.log("PASS 备注窗口渲染 / ⌘Enter 交接 / 回填关窗且不写盘通过");
+} catch (error) {
+  console.log("FAIL", error.message);
+  console.log((error.stack || "").split("\n").slice(1, 4).join("\n"));
+  process.exitCode = 1;
+}
+EOF
+
+
+cd "$TMP" && node probe.mjs && node probe-pane.mjs && node probe-note.mjs
 

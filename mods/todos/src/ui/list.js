@@ -61,18 +61,18 @@ function doneBadge(item, t) {
     background: tint(tone, "1a") || t.raised });
 }
 
-/** Status column: an outline circle for `todo`, a Lucide outline for the rest. */
-function statusMark(item, t, view) {
+/**
+ * Status column: an outline circle for `todo`, a Lucide outline for the rest.
+ * A marker, never a control: the status changes from the detail's doing/done or
+ * the CLI, so a mis-click on the row cannot move an item behind anyone's back.
+ */
+function statusMark(item, t) {
   const status = item.status;
   const name = status === "done" ? "done" : status === "blocked" ? "blocked" : status === "doing" ? "doing" : "";
   const tone = statusTone(status, t);
-  const mark = div().id(`todo-status-${item.id}`).flex_none().w(14).h(16).flex().items_center().justify_center()
+  return div().id(`todo-status-${item.id}`).flex_none().w(14).h(16).flex().items_center().justify_center()
     .text_color(tone)
     .child(name ? ICON(name).size(13) : div().flex_none().w(10).h(10).rounded(5).border_1().border_color(tone));
-  // Archived entries are read-only: the circle is a marker there, not a control.
-  if (view.isArchiveView()) return mark;
-  return mark.cursor_pointer()
-    .on_click((_event, ecx) => { ecx.stop_propagation(); view.cycle(item.id, ecx); });
 }
 
 /**
@@ -125,17 +125,18 @@ function row(view, entry, t, cx) {
     .hover((s) => s.bg(selected ? t.selected : t.hover))
     .cursor_pointer()
     .on_click((_event, cx) => view.open(item.id, cx))
-    // left marker: 8px red dot when blocked, otherwise the 3px priority bar
-    .child(blocked
-      ? div().id(`todo-blocked-${item.id}`).flex_none().w(8).h(8).rounded(4).bg(danger(t))
-      : div().flex_none().w(8).flex().items_center().justify_center()
-        .when(!finished, (el) => el.child(div().w(3).h(16).rounded(2).bg(priorityTone(priority, t)))))
+    // Left marker: 8px red dot when blocked, otherwise the 3px priority bar.
+    // A finished row has neither, so it renders no marker at all — an empty 8px
+    // slot on both sides of the card reads as padding, not as alignment.
+    .when(blocked, (el) => el.child(div().id(`todo-blocked-${item.id}`).flex_none().w(8).h(8).rounded(4).bg(danger(t))))
+    .when(!blocked && !finished, (el) => el.child(div().flex_none().w(8).flex().items_center().justify_center()
+      .child(div().w(3).h(16).rounded(2).bg(priorityTone(priority, t)))))
     .child(div().id(`todo-check-${item.id}`).flex_none().w(16).h(16).flex().items_center().justify_center()
       .rounded(4).border_1().border_color(selected ? accent(t) : t.muted)
       .when(selected, (el) => el.bg(accent(t))).cursor_pointer()
       .on_click((_event, cx) => { cx.stop_propagation(); view.toggleSelect(item.id, cx); })
       .child(div().text_size(10).text_color(onAccent(t)).child(selected ? "✓" : "")))
-    .child(statusMark(item, t, view))
+    .child(statusMark(item, t))
     // title line (#n hugging the title, nothing else) above the meta line, which
     // is the only line that hosts badges.
     .child(v_flex().flex_1().min_w(0).gap(0)
@@ -149,19 +150,19 @@ function row(view, entry, t, cx) {
     // Status badges sit directly in the row flex, so `items_center` puts them on
     // the card's centre line — the same axis as the checkbox and the pencil slot.
     .child(statusBadges)
-    // The action slot is always there, so the title never jumps between rows.
-    // In the archive view it is the one action the view allows: 恢复.
-    .child(view.isArchiveView()
-      ? div().id(`todo-restore-${item.id}`).flex_none().h(20).px(6).flex().items_center().justify_center()
-        .rounded(5).text_size(11).text_color(accent(t)).cursor_pointer().hover((s) => s.bg(t.hover))
-        .on_click((_event, cx) => { cx.stop_propagation(); view.restoreOne(item.id, cx); })
-        .child(tr("恢复"))
-      : editable
-        ? div().id(`todo-edit-${item.id}`).flex_none().w(16).h(16).flex().items_center().justify_center()
-          .text_color(editing ? accent(t) : t.dim).cursor_pointer().hover((s) => s.text_color(accent(t)))
-          .on_click((_event, cx) => { cx.stop_propagation(); view.beginEdit(item.id, cx); })
-          .child(ICON("edit").size(13))
-        : div().flex_none().w(16).h(16));
+    // In the archive view the one action the view allows is 恢复; an unfinished
+    // (editable) row carries the pencil. A row with neither action keeps no slot
+    // either — a dead 16px box just eats title width and breaks the edges.
+    .when(view.isArchiveView(), (el) => el.child(div().id(`todo-restore-${item.id}`).flex_none().h(20).px(6)
+      .flex().items_center().justify_center()
+      .rounded(5).text_size(11).text_color(accent(t)).cursor_pointer().hover((s) => s.bg(t.hover))
+      .on_click((_event, cx) => { cx.stop_propagation(); view.restoreOne(item.id, cx); })
+      .child(tr("恢复"))))
+    .when(!view.isArchiveView() && editable, (el) => el.child(div().id(`todo-edit-${item.id}`).flex_none().w(16).h(16)
+      .flex().items_center().justify_center()
+      .text_color(editing ? accent(t) : t.dim).cursor_pointer().hover((s) => s.text_color(accent(t)))
+      .on_click((_event, cx) => { cx.stop_propagation(); view.beginEdit(item.id, cx); })
+      .child(ICON("edit").size(13))));
 }
 
 export function list(view, t, cx) {
@@ -251,7 +252,9 @@ export function selectionBar(view, t, cx) {
         (_event, cx) => view.bulk("doing", cx), { h: 32, px: 12, size: 12 })))
       .when(!view.isArchiveView() && view.selectedItems().some((item) => item.status !== "done"), (el) => el.child(button("todos-bulk-done", tr("置为完成"), t,
         (_event, cx) => view.bulk("done", cx), { h: 32, px: 12, size: 12 })))
-      .when(!view.isArchiveView(), (el) => el.child(button("todos-bulk-archive", tr("归档"), t,
+      // 归档 is for finished work only: the button exists only when every pick is
+      // done (archiveSelected re-checks, so this is the visible half of one rule).
+      .when(!view.isArchiveView() && view.selectedAll("done"), (el) => el.child(button("todos-bulk-archive", tr("归档"), t,
         (_event, cx) => view.archiveSelected(cx), { h: 32, px: 12, size: 12 })))
       // Deletion works in 历史 too: it removes the entry from archive.json.
       .child(button("todos-bulk-delete", confirming ? tr("确认删除") : tr("删除"), t,

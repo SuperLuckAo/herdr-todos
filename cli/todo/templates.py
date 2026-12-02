@@ -53,15 +53,16 @@ README_TEMPLATE = """# .herdr/ — 项目待办
 
 ```
 todo init                                   # 创建 .herdr/todos.json（幂等）
-todo list [--json] [--status doing] [--due today|overdue]
+todo list [--json] [--status doing] [--due today|overdue] [--tag x] [--search 文本]
 todo add "标题" [--p1] [--due 2026-11-10] [--tag x]
 todo start|done|block|todo <序号|id> [...]
+todo edit <序号|id>... [--title 标题] [--p0|--p1|--p2|--p3] [--due YYYY-MM-DD|none] [--tag x] [--owner 名字]
 todo done <序号|id>... [--no-run] [--address/--session/--model/--provider/--cost/--branch/--commit]
 todo comment <序号|id> "文本" [--by me|agent:x]
-todo rm <序号|id>...
+todo rm <序号|id>...                         # 默认归档（可 restore），加 --hard 才真删
 todo archive <序号|id>...                    # 归档：移到 .herdr/archive.json
 todo restore <序号|id>...                    # 恢复为 todo
-todo archived [--json]                       # 列出已归档（新归档在前）
+todo archived [--json] [--prune N|--keep N]  # 列出已归档；--prune 删超过 N 天的，--keep 只留最近 N 条
 todo agents [--write]                        # 打印 / 追加协议片段到项目 AGENTS.md
 todo due <序号|id> <YYYY-MM-DD|none>
 todo note <序号|id> "文本"
@@ -111,20 +112,27 @@ Do **not** keep a second markdown copy in the repository.
 
 ## Fields (schema v1)
 
-The field list is identical to the Chinese template and to `docs/en/schema.md`; keep that table as the reference.
+The field list is identical to the Chinese template and to `mods/todos/docs/en/schema.md`; keep that table as the reference.
 
 ## CLI
 
 Run `todo --help` (`TODO_LANG=en` for English output); every command accepts `--json`.
 """
 
+# (template, section heading, section end) per language: `protocol_snippet` and the
+# duplicate check in `cmd_agents` must agree on the heading, so it lives here once.
+PROTOCOL_SECTIONS = {
+    "zh": (README_TEMPLATE, "## 项目待办", "## 字段（schema v1）"),
+    "en": (EN_TEMPLATE, "## Project todos", "## Fields (schema v1)"),
+}
+
+def protocol_heading(lang="zh"):
+    """The AGENTS.md heading for that language (what the duplicate check looks for)."""
+    return PROTOCOL_SECTIONS.get(lang, PROTOCOL_SECTIONS["zh"])[1]
+
 def protocol_snippet(lang="zh"):
     """The protocol block of the matching README template: what AGENTS.md gets."""
-    template, heading, end_heading = (
-        (EN_TEMPLATE, "## Project todos", "## Fields (schema v1)")
-        if lang == "en"
-        else (README_TEMPLATE, "## 项目待办", "## 字段（schema v1）")
-    )
+    template, heading, end_heading = PROTOCOL_SECTIONS.get(lang, PROTOCOL_SECTIONS["zh"])
     at = template.find(heading)
     end = template.find(end_heading)
     return template[at:end].rstrip() + "\n" if at >= 0 and end > at else ""

@@ -49,6 +49,8 @@ esac
 
 TARGET="$DIR/$NAME"
 REPO_REAL="$(cd "$HERE/.." && pwd -P)"
+# Herdr 的 mod 根是仓库里的 mods/todos/：main.js、src/、assets/、todo.svg、docs/ 都在这里。
+MOD_SRC="$REPO_REAL/mods/todos"
 INSTALLED="no"
 
 if [ -e "$TARGET" ] || [ -L "$TARGET" ]; then
@@ -71,14 +73,12 @@ fi
 if [ "$INSTALLED" = "no" ]; then
   mkdir -p "$DIR"
   if [ "$MODE" = "link" ] && [ "$NAME" = "todos" ]; then
-    ln -s "$REPO_REAL" "$TARGET"
-    echo "已软链：$TARGET -> $REPO_REAL"
+    ln -s "$MOD_SRC" "$TARGET"
+    echo "已软链：$TARGET -> $MOD_SRC"
   else
     mkdir -p "$TARGET"
-    # 只复制运行需要的文件（不含 .git / .herdr 本地待办 / 生成类型文件）
-    (cd "$REPO_REAL" && rsync -a \
-      --exclude '.git' --exclude '.herdr' --exclude '.github' --exclude 'gpui-kit.d.ts' \
-      --exclude 'cli' --exclude 'tests' --exclude 'scripts' --exclude '.DS_Store' ./ "$TARGET"/)
+    # 只复制 mod 运行需要的文件（mod 根之外的 cli/tests/scripts 不装）
+    rsync -a --exclude '.DS_Store' --exclude 'jsconfig.json' --exclude 'gpui-kit.d.ts' "$MOD_SRC"/ "$TARGET"/
     if [ "$NAME" != "todos" ]; then
       # 资源路径是字面量 `mods/todos/...`（Herdr 的 mod.clone 也是这么改的）
       find "$TARGET" -type f \( -name '*.js' -o -name '*.md' \) | while read -r file; do

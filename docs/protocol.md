@@ -17,7 +17,7 @@
 - 补充说明用 `todo comment <序号> "..."`（追加评论，不改标题/备注）。
 ```
 
-CLI 速查：`todo init [--git]` · `todo list [--json] [--status doing] [--due today|overdue]` · `todo add "标题" [--p0|--p1|--p2|--p3] [--due 2026-11-10] [--tag x] [--note 文本]` · `todo start|done|block|todo <序号|id>...` · `todo done <序号|id> [--no-run] [--address/--session/--model/--provider/--cost/--branch/--commit]` · `todo due <序号|id> <YYYY-MM-DD|none>` · `todo note <序号|id> [文本]` · `todo comment <序号|id> "文本"` · `todo archive <序号|id>...` · `todo archive-add "标题" [--note 文本] [--by agent:x]` · `todo restore <序号|id>...` · `todo archived [--json]` · `todo rm <序号|id>...` · `todo send <序号|id>... [--to <agent>]` · `todo agents [--write]`（`--json` 输出机器可读结果；序号即 `list` 里的 `#3`，也接受完整 id 或唯一 id 前缀；写命令可用 `--by me|agent:x` 覆盖身份）。
+CLI 速查：`todo init [--git]` · `todo list [--json] [--status doing] [--due today|overdue] [--tag x] [--search 文本]` · `todo add "标题" [--p0|--p1|--p2|--p3] [--due 2026-11-10] [--tag x] [--note 文本]` · `todo start|done|block|todo <序号|id>...` · `todo edit <序号|id>... [--title 标题] [--p0|--p1|--p2|--p3] [--due YYYY-MM-DD|none] [--tag x] [--owner 名字]` · `todo done <序号|id> [--no-run] [--address/--session/--model/--provider/--cost/--branch/--commit]` · `todo due <序号|id> <YYYY-MM-DD|none>` · `todo note <序号|id> [文本]` · `todo comment <序号|id> "文本"` · `todo comment <序号|id> --rm --index N` · `todo archive <序号|id>...` · `todo archive-add "标题" [--note 文本] [--by agent:x]` · `todo restore <序号|id>...` · `todo archived [--json] [--prune N|--keep N]` · `todo rm <序号|id>... [--hard]` · `todo send <序号|id>... [--to <agent>]` · `todo agents [--write]`（`--json` 输出机器可读结果；序号即 `list` 里的 `#3`，也接受完整 id 或唯一 id 前缀；写命令可用 `--by me|agent:x` 覆盖身份）。
 
 ## 归档与待办是两份文件
 - `.herdr/todos.json` 只放**未归档**的待办；面板每 5 秒重读的就是它，所以它不会因为历史变长。

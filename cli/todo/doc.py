@@ -3,6 +3,7 @@
 import json
 
 from .errors import TodoError
+from .i18n import t
 from .schema import ARCHIVE_KEYS, KEYS, PRIORITIES, SENT_LIMIT, STATUSES, comment_list, identity, is_object, new_id, now_iso, run_info, text, valid_due
 
 def canonical(entry, title, status, now):
